@@ -15,8 +15,8 @@ export type PackData = {
   generatedAt: string; fiscalYearLabel: string;
   kpis: Kpi[];
   management: { templateName: string; sections: ManagementSection[] } | null;
-  plByMonth: ReportTable; balanceSheet: ReportTable; cashFlow: ReportTable;
-  ar: ReportTable; ap: ReportTable;
+  plByMonth: ReportTable; plYtdCompare: ReportTable; bsByMonth: ReportTable; bsCompare: ReportTable;
+  cashFlow: ReportTable; ar: ReportTable; ap: ReportTable; budget: ReportTable | null;
   reconciliation: { period: string; qboNetIncome: string | null; mappedNetIncome: string; unmappedNetIncome: string; reconciled: boolean }[];
   unmappedAccounts: { name: string; current: string; ytd: string }[];
   warnings: string[];
@@ -45,7 +45,7 @@ export function nativeTab(data: PackData, tabTitle: string, report: string, peri
   for (const r of table.rows) {
     const label = `${"    ".repeat(r.depth)}${r.label}`;
     if (r.kind === "header") { rows.push({ style: "section", cells: [t(label)] }); continue; }
-    const cells: Cell[] = [t(label), ...r.values.map(v => m(v))];
+    const cells: Cell[] = [t(label), ...r.values.map((v, i) => ({ v, f: table.columns[i]?.type === "Percent" ? "percent" as const : "money" as const }))];
     if (opts.change) {
       const a = r.values[opts.change.from], b = r.values[opts.change.to];
       cells.push(m(a === null && b === null ? null : (b ?? 0) - (a ?? 0)));
@@ -71,7 +71,7 @@ export function summaryTab(data: PackData): SheetTab {
     rows.push(blank, { style: "section", cells: [t("Check before sending")] });
     for (const w of data.warnings) rows.push({ style: "normal", cells: [t(`    ${w}`)] });
   }
-  return { title: "Summary", rows, widths: [320, 130, 130, 130, 360], freezeRows: 4 };
+  return { title: "KPI Summary", rows, widths: [320, 130, 130, 130, 360], freezeRows: 4 };
 }
 
 export function managementTab(data: PackData): SheetTab | null {
@@ -117,17 +117,20 @@ export function notesTab(data: PackData): SheetTab {
   return { title: "Notes", rows, widths: [320, 150, 150, 150, 120], freezeRows: 4 };
 }
 
-export function buildTabs(data: PackData, labels: { bsPeriod: string; ytdPeriod: string; asOf: string; bsChange: { from: number; to: number } | null }): SheetTab[] {
-  const bs = data.balanceSheet;
+export type TabLabels = { ytdPeriod: string; ytdCompare: string; bsMonths: string; bsCompare: string; asOf: string };
+/** Tab order agreed with the firm: statements first, supporting analysis after. */
+export function buildTabs(data: PackData, labels: TabLabels): SheetTab[] {
   const tabs: (SheetTab | null)[] = [
-    summaryTab(data),
-    managementTab(data),
-    nativeTab(data, "P&L by Month", "Profit and Loss by Month", labels.ytdPeriod, data.plByMonth),
-    nativeTab(data, "Balance Sheet", "Balance Sheet", labels.bsPeriod, bs,
-      labels.bsChange ? { change: { ...labels.bsChange, label: "Change" } } : {}),
+    nativeTab(data, "Monthly P&L", "Profit and Loss by Month", labels.ytdPeriod, data.plByMonth),
+    nativeTab(data, "YTD P&L vs PY", "Profit and Loss, Year to Date vs Prior Year", labels.ytdCompare, data.plYtdCompare),
+    nativeTab(data, "Monthly Balance Sheet", "Balance Sheet by Month", labels.bsMonths, data.bsByMonth),
+    nativeTab(data, "Balance Sheet vs PY", "Balance Sheet vs Same Date Prior Year", labels.bsCompare, data.bsCompare),
     nativeTab(data, "Cash Flow", "Statement of Cash Flows by Month", labels.ytdPeriod, data.cashFlow),
     nativeTab(data, "AR Aging", "Accounts Receivable Aging Summary", labels.asOf, data.ar),
     nativeTab(data, "AP Aging", "Accounts Payable Aging Summary", labels.asOf, data.ap),
+    data.budget ? nativeTab(data, "Budget vs Actual YTD", "Budget vs Actuals, Year to Date", labels.ytdPeriod, data.budget) : null,
+    summaryTab(data),
+    managementTab(data),
     notesTab(data),
   ];
   return tabs.filter((x): x is SheetTab => !!x);

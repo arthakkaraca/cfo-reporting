@@ -1,7 +1,7 @@
 // Development regression for the report-pack parser, KPIs and sheet layout.
 // Fixtures follow the QuickBooks Online Reports API JSON layout. No I/O.
 import assert from "node:assert/strict";
-import { columnFor, flattenReport, groupTotal, totalColumn } from "./qbo-table";
+import { columnFor, compareReports, flattenReport, groupTotal, totalColumn } from "./qbo-table";
 import { agingOver60, agingTotal, computeKpis } from "./kpis";
 import { buildTabs, type PackData } from "./layout";
 
@@ -101,6 +101,23 @@ assert.equal(k("Current ratio"), 5);
 assert.equal(k("DSO (days sales outstanding)"), 15); // 50000 / 100000 * 30
 assert.equal(k("DPO (days payables outstanding)"), 50000 / 90000 * 30);
 
+// --- prior-year comparison ---
+const plCur = pl("100000.00", "40000.00", "50000.00");
+const plPrior = JSON.parse(JSON.stringify(pl("80000.00", "40000.00", "45000.00")));
+// Last year also had an account that is gone this year; it must stay in the comparison.
+plPrior.Rows.Row[3].Rows.Row.push(data("Old Software", "99", "500.00"));
+plPrior.Rows.Row[3].Summary.ColData[1].value = "45500.00";
+const cmp = compareReports(plCur, plPrior, "ProfitAndLoss", { current: "Jan 1 – Nov 30, 2026", prior: "Jan 1 – Nov 30, 2025" });
+assert.deepEqual(cmp.columns.map(c => c.title), ["Jan 1 – Nov 30, 2026", "Jan 1 – Nov 30, 2025", "Change", "Change %"]);
+const row = (label: string) => (cmp.rows.find(r => r.label === label && r.kind !== "header") ?? cmp.rows.find(r => r.label === label))!;
+assert.deepEqual(row("Sales").values, [100000, 80000, 20000, 0.25]);
+assert.deepEqual(row("Cost of Goods Sold").values, [40000, 40000, 0, 0]);
+assert.deepEqual(row("Old Software").values, [null, 500, -500, -1]);
+assert.ok(cmp.rows.indexOf(row("Old Software")) < cmp.rows.indexOf(row("Total Expenses")), "prior-only row stays inside its section");
+assert.deepEqual(row("Net Income").values, [10000, -5000, 15000, 3]); // fixture NI: 10000 vs -5000
+assert.throws(() => compareReports(plCur, balanceSheet, "ProfitAndLoss", { current: "a", prior: "b" }));
+assert.throws(() => compareReports(balanceSheet, balanceSheet, "BalanceSheet", { current: "a", prior: "b" }), "multi-column reports are refused");
+
 // --- layout ---
 const pack: PackData = {
   companyName: "Brava", month: "2026-11", monthLabel: "November 2026", basis: "Accrual", currency: "USD", generatedAt: "2026-12-19 16:00 UTC",
@@ -108,23 +125,27 @@ const pack: PackData = {
     { id: "a", name: "Product sales", kind: "DETAIL", values: { current: "100000", priorMonth: "80000", priorYear: "50000", ytd: "900000" } },
     { id: "b", name: "Gross Profit %", kind: "CALCULATED", percentage: true, values: { current: "60.00", priorMonth: "62.50", priorYear: null, ytd: "60.00" } },
   ] }] },
-  plByMonth: flattenReport(pl("100000.00", "40000.00", "50000.00"), "ProfitAndLoss"), balanceSheet: bs,
+  plByMonth: flattenReport(pl("100000.00", "40000.00", "50000.00"), "ProfitAndLoss"), plYtdCompare: cmp,
+  bsByMonth: bs, bsCompare: cmp,
   cashFlow: flattenReport({ Header: { ReportName: "CashFlow", Option: [{ Name: "NoReportData", Value: "true" }] }, Columns: { Column: [{ ColTitle: "", ColType: "Account" }, { ColTitle: "Total", ColType: "Money" }] }, Rows: {} }, "CashFlow"),
-  ar, ap: flattenReport(aging("AgedPayables"), "AgedPayables"),
+  ar, ap: flattenReport(aging("AgedPayables"), "AgedPayables"), budget: null,
   reconciliation: [{ period: "November 2026", qboNetIncome: "10000", mappedNetIncome: "10000", unmappedNetIncome: "0", reconciled: true }],
   unmappedAccounts: [], warnings: ["Example warning"],
 };
-const tabs = buildTabs(pack, { ytdPeriod: "Jan 1 – Nov 30, 2026", bsPeriod: "As of Nov 30", asOf: "As of Nov 30", bsChange: { from: 0, to: 1 } });
-assert.deepEqual(tabs.map(t => t.title), ["Summary", "Management P&L", "P&L by Month", "Balance Sheet", "Cash Flow", "AR Aging", "AP Aging", "Notes"]);
-const bsTab = tabs.find(t => t.title === "Balance Sheet")!;
-const checking = bsTab.rows.find(r => String(r.cells[0]?.v).trim() === "Checking")!;
-assert.equal(checking.cells[3]!.v, -20000); // change column = Nov - Oct
+const labels = { ytdPeriod: "Jan 1 – Nov 30, 2026", ytdCompare: "x", bsMonths: "y", bsCompare: "z", asOf: "As of Nov 30" };
+const tabs = buildTabs(pack, labels);
+assert.deepEqual(tabs.map(t => t.title), ["Monthly P&L", "YTD P&L vs PY", "Monthly Balance Sheet", "Balance Sheet vs PY", "Cash Flow", "AR Aging", "AP Aging", "KPI Summary", "Management P&L", "Notes"]);
+const withBudget = buildTabs({ ...pack, budget: flattenReport(pl("1.00", "0.00", "0.00"), "ProfitAndLoss") }, labels).map(t => t.title);
+assert.equal(withBudget[7], "Budget vs Actual YTD");
+const vsPy = tabs.find(t => t.title === "YTD P&L vs PY")!;
+const sales = vsPy.rows.find(r => String(r.cells[0]?.v).trim() === "Sales")!;
+assert.deepEqual(sales.cells.slice(1).map(c => [c.v, c.f]), [[100000, "money"], [80000, "money"], [20000, "money"], [0.25, "percent"]]);
 const mgmt = tabs.find(t => t.title === "Management P&L")!;
 const gpPct = mgmt.rows.find(r => r.cells[0]?.v === "Gross Profit %")!;
 assert.equal(gpPct.cells[1]!.v, 0.6); assert.equal(gpPct.cells[1]!.f, "percent");
-assert.equal(gpPct.cells[3]!.v, 0.6 - 0.625); // change vs prior month
-assert.equal(gpPct.cells[4]!.v, null);       // missing prior-year value stays blank
+assert.equal(gpPct.cells[3]!.v, 0.6 - 0.625);
+assert.equal(gpPct.cells[4]!.v, null);
 assert.ok(tabs.find(t => t.title === "Cash Flow")!.rows.some(r => r.cells[0]?.v === "No activity for this period."));
-assert.ok(tabs[0]!.rows.some(r => String(r.cells[0]?.v).includes("Example warning")));
-for (const tab of tabs) for (const row of tab.rows) for (const c of row.cells) assert.ok(c.v === null || typeof c.v === "string" || Number.isFinite(c.v), `${tab.title}: bad cell`);
-console.log(`PASS report-packs: ${kpis.length} KPIs, ${tabs.length} tabs`);
+assert.ok(tabs.find(t => t.title === "KPI Summary")!.rows.some(r => String(r.cells[0]?.v).includes("Example warning")));
+for (const tab of tabs) for (const r of tab.rows) for (const c of r.cells) assert.ok(c.v === null || typeof c.v === "string" || Number.isFinite(c.v), `${tab.title}: bad cell`);
+console.log(`PASS report-packs: ${kpis.length} KPIs, ${tabs.length} tabs, comparison merge`);

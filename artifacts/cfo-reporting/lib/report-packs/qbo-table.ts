@@ -103,3 +103,77 @@ export function groupTotal(table: ReportTable, group: string, column: number): n
   const data = table.rows.find(r => r.kind === "data" && r.group === group);
   return data ? data.values[column] ?? null : null;
 }
+
+// ---- Period comparison (this year vs same dates last year) ----
+// QBO's Reports API has no prior-year comparison columns, so two reports are
+// fetched and merged row by row: accounts by QBO account ID, sections by their
+// QBO group or parent-account ID. Rows found only last year are kept, placed at
+// the end of their section, so nothing drops out of the comparison.
+type RawRow = Record<string, unknown>;
+const rawRows = (x: unknown): RawRow[] => (Array.isArray(x) ? x.filter(record) : []);
+function cellsOf(colData: unknown): { label: string; id: string | null; value: number | null } {
+  const list = Array.isArray(colData) ? colData : [];
+  const first = record(list[0]) ? list[0] : {};
+  return { label: str(first.value) ?? "", id: str(first.id), value: record(list[1]) ? num(list[1]!.value) : null };
+}
+function rowKey(row: RawRow): string {
+  if (row.type === "Data" || (!row.type && row.ColData)) {
+    const c = cellsOf(row.ColData);
+    return c.id ? `id:${c.id}` : `label:${c.label}`;
+  }
+  if (typeof row.group === "string" && row.group) return `group:${row.group}`;
+  const h = record(row.Header) ? cellsOf(row.Header.ColData) : null;
+  return h?.id ? `id:${h.id}` : `label:${h?.label ?? ""}`;
+}
+
+export function compareReports(current: unknown, prior: unknown, expectedName: string, labels: { current: string; prior: string }): ReportTable {
+  const cur = flattenReport(current, expectedName);
+  flattenReport(prior, expectedName); // validates the prior report's shape
+  for (const t of [current, prior]) {
+    // Each side must be a single-period (summarize Total) report: label column + one amount.
+    const cols = record(t) && record(t.Columns) && Array.isArray(t.Columns.Column) ? t.Columns.Column : [];
+    if (cols.length > 2) throw new ReportShapeError(expectedName);
+  }
+  const rows: ReportRow[] = [];
+  const compareValues = (c: number | null, p: number | null): (number | null)[] => {
+    if (c === null && p === null) return [null, null, null, null];
+    const change = (c ?? 0) - (p ?? 0);
+    return [c, p, change, p ? change / Math.abs(p) : null];
+  };
+  let guard = 0;
+  const merge = (curList: RawRow[], priorList: RawRow[], depth: number) => {
+    if (depth > 40) throw new ReportShapeError(expectedName);
+    const priorByKey = new Map<string, RawRow>();
+    for (const p of priorList) if (!priorByKey.has(rowKey(p))) priorByKey.set(rowKey(p), p);
+    const used = new Set<string>();
+    const emit = (c: RawRow | null, p: RawRow | null) => {
+      if (++guard > 200_000) throw new ReportShapeError(expectedName);
+      const base = (c ?? p)!;
+      const group = str(base.group);
+      if (base.type === "Data" || (!base.type && base.ColData)) {
+        const cc = c ? cellsOf(c.ColData) : null, pc = p ? cellsOf(p.ColData) : null;
+        rows.push({ kind: "data", depth, group, label: (cc ?? pc)!.label, values: compareValues(cc?.value ?? null, pc?.value ?? null) });
+        return;
+      }
+      const ch = c && record(c.Header) ? cellsOf(c.Header.ColData) : null, ph = p && record(p.Header) ? cellsOf(p.Header.ColData) : null;
+      if (ch || ph) {
+        // A parent account's own amount sits on its header; show it as a data row when present.
+        const own = compareValues(ch?.value ?? null, ph?.value ?? null);
+        rows.push({ kind: own.some(v => v !== null) ? "data" : "header", depth, group, label: (ch ?? ph)!.label, values: own });
+      }
+      merge(rawRows(c && record(c.Rows) ? c.Rows.Row : []), rawRows(p && record(p.Rows) ? p.Rows.Row : []), depth + 1);
+      const cs = c && record(c.Summary) ? cellsOf(c.Summary.ColData) : null, ps = p && record(p.Summary) ? cellsOf(p.Summary.ColData) : null;
+      if (cs || ps) rows.push({ kind: "summary", depth, group, label: (cs ?? ps)!.label, values: compareValues(cs?.value ?? null, ps?.value ?? null) });
+    };
+    for (const c of curList) {
+      const k = rowKey(c), p = !used.has(k) ? priorByKey.get(k) ?? null : null;
+      if (p) used.add(k);
+      emit(c, p);
+    }
+    for (const p of priorList) { const k = rowKey(p); if (!used.has(k)) { used.add(k); emit(null, p); } }
+  };
+  const top = (x: unknown) => rawRows(record(x) && record(x.Rows) ? x.Rows.Row : []);
+  merge(top(current), top(prior), 0);
+  const col = (title: string): ReportColumn => ({ title, type: "Money", startDate: null, endDate: null });
+  return { ...cur, columns: [col(labels.current), col(labels.prior), col("Change"), { ...col("Change %"), type: "Percent" }], rows, noData: cur.noData && !rows.length };
+}

@@ -13,7 +13,7 @@ import { aggregateFinancials } from "../financial/aggregation";
 import { completedMonth, reportingPeriods, validateMonth } from "../financial/periods";
 import { parseProfitAndLoss, qboFinancialReader, reportPreferences } from "../financial/qbo-reports";
 import { periodKeys, type AccountingBasis, type FinancialSnapshot, type PeriodKey, type SourceReport } from "../financial/types";
-import { columnFor, flattenReport, groupTotal, totalColumn, ReportShapeError, type ReportTable } from "./qbo-table";
+import { columnFor, compareReports, flattenReport, groupTotal, totalColumn, ReportShapeError, type ReportTable } from "./qbo-table";
 import { computeKpis, type PeriodTotals } from "./kpis";
 import { buildTabs, type PackData } from "./layout";
 import { createFolder, createSpreadsheet, folderUsable, googleAccessToken, GoogleError } from "./google";
@@ -74,21 +74,39 @@ export async function generatePack(tenant: Tenant, companyId: string, raw: unkno
     const pl = (start: string, end: string, extra: Record<string, string> = {}) =>
       read("reports/ProfitAndLoss", { start_date: start, end_date: end, accounting_method: basis, summarize_column_by: "Total", ...extra });
 
-    const [plRaw, plByMonthRaw, bsRaw, cfRaw, arRaw, apRaw] = await Promise.all([
+    const lastYear = (iso: string) => `${Number(iso.slice(0, 4)) - 1}${iso.slice(4)}`;
+    const ytdPrior = { start: lastYear(periods.ytd.start), end: periods.priorYear.end }; // same dates, one year earlier
+    const bs = (extra: Record<string, string>) => read("reports/BalanceSheet", { accounting_method: basis, ...extra });
+    const [plRaw, plByMonthRaw, plYtdPriorRaw, bsByMonthRaw, bsCurRaw, bsPriorRaw, cfRaw, arRaw, apRaw] = await Promise.all([
       Promise.all(periodKeys.map(p => pl(periods[p].start, periods[p].end))),
       pl(periods.ytd.start, periods.current.end, { summarize_column_by: "Month" }),
-      read("reports/BalanceSheet", { start_date: periods.priorMonth.start, end_date: periods.current.end, accounting_method: basis, summarize_column_by: "Month" }),
+      pl(ytdPrior.start, ytdPrior.end),
+      bs({ start_date: periods.ytd.start, end_date: periods.current.end, summarize_column_by: "Month" }),
+      bs({ start_date: periods.current.end, end_date: periods.current.end, summarize_column_by: "Total" }),
+      bs({ start_date: periods.priorYear.end, end_date: periods.priorYear.end, summarize_column_by: "Total" }),
       read("reports/CashFlow", { start_date: periods.ytd.start, end_date: periods.current.end, summarize_column_by: "Month" }),
       read("reports/AgedReceivables", { report_date: periods.current.end }),
       read("reports/AgedPayables", { report_date: periods.current.end }),
     ]);
     const plTables = Object.fromEntries(periodKeys.map((p, i) => [p, flattenReport(plRaw[i], "ProfitAndLoss")])) as Record<PeriodKey, ReportTable>;
     const plByMonth = flattenReport(plByMonthRaw, "ProfitAndLoss");
-    const balanceSheet = flattenReport(bsRaw, "BalanceSheet");
+    const ytdLabel = (from: string, to: string) => `${dateLabel(from)} – ${dateLabel(to)}`;
+    const plYtdCompare = compareReports(plRaw[3], plYtdPriorRaw, "ProfitAndLoss",
+      { current: ytdLabel(periods.ytd.start, periods.current.end), prior: ytdLabel(ytdPrior.start, ytdPrior.end) });
+    const balanceSheet = flattenReport(bsByMonthRaw, "BalanceSheet");
+    const bsCompare = compareReports(bsCurRaw, bsPriorRaw, "BalanceSheet",
+      { current: dateLabel(periods.current.end), prior: dateLabel(periods.priorYear.end) });
     const cashFlow = flattenReport(cfRaw, "CashFlow");
     const ar = flattenReport(arRaw, "AgedReceivables");
     const ap = flattenReport(apRaw, "AgedPayables");
+    // Budget vs Actual only when QuickBooks has a budget covering this fiscal year.
+    let budget: ReportTable | null = null;
+    try {
+      const b = flattenReport(await read("reports/BudgetVsActuals", { start_date: periods.ytd.start, end_date: periods.current.end, accounting_method: basis }), "BudgetVsActuals");
+      if (!b.noData && b.columns.length > 1 && b.rows.some(r => r.kind === "data")) budget = b;
+    } catch { budget = null; }
     const warnings: string[] = [];
+    if (!budget) warnings.push("No QuickBooks budget was found for this fiscal year, so the Budget vs Actual tab is omitted.");
 
     // Management P&L uses the company's account mapping (Reporting Setup).
     let management: PackData["management"] = null, ebitda: { current: number | null; ytd: number | null } | null = null;
@@ -116,7 +134,7 @@ export async function generatePack(tenant: Tenant, companyId: string, raw: unkno
         warnings.push(`Management P&L could not be built (${e.message}) The QuickBooks reports in this pack are unaffected.`);
       }
     }
-    const cur = columnFor(balanceSheet, periods.current.end), prev = balanceSheet.columns.findIndex(c => c.endDate === periods.priorMonth.end);
+    const cur = columnFor(balanceSheet, periods.current.end);
     const assets = groupTotal(balanceSheet, "TotalAssets", cur), liabEq = groupTotal(balanceSheet, "TotalLiabilitiesAndEquity", cur);
     if (assets !== null && liabEq !== null && Math.abs(assets - liabEq) > 0.005) warnings.push("The Balance Sheet does not balance in QuickBooks for this month-end. Review before sending.");
 
@@ -129,13 +147,14 @@ export async function generatePack(tenant: Tenant, companyId: string, raw: unkno
       companyName: company.name, month, monthLabel: monthLabel(month), basis, currency: plTables.current.currency ?? "USD",
       generatedAt: new Date().toISOString().replace("T", " ").slice(0, 16) + " UTC",
       fiscalYearLabel: `Starts in ${MONTHS[preferences.fiscalYearStartMonth - 1]}`,
-      kpis, management, plByMonth, balanceSheet, cashFlow, ar, ap, reconciliation, unmappedAccounts, warnings,
+      kpis, management, plByMonth, plYtdCompare, bsByMonth: balanceSheet, bsCompare, cashFlow, ar, ap, budget, reconciliation, unmappedAccounts, warnings,
     };
     const tabs = buildTabs(data, {
-      ytdPeriod: `${dateLabel(periods.ytd.start)} – ${dateLabel(periods.current.end)}`,
-      bsPeriod: `As of ${dateLabel(periods.current.end)}, compared with ${dateLabel(periods.priorMonth.end)}`,
+      ytdPeriod: ytdLabel(periods.ytd.start, periods.current.end),
+      ytdCompare: `${ytdLabel(periods.ytd.start, periods.current.end)} compared with ${ytdLabel(ytdPrior.start, ytdPrior.end)}`,
+      bsMonths: `Month-ends from ${dateLabel(new Date(Date.UTC(Number(periods.ytd.start.slice(0, 4)), Number(periods.ytd.start.slice(5, 7)), 0)).toISOString().slice(0, 10))} to ${dateLabel(periods.current.end)}`,
+      bsCompare: `As of ${dateLabel(periods.current.end)} compared with ${dateLabel(periods.priorYear.end)}`,
       asOf: `As of ${dateLabel(periods.current.end)}`,
-      bsChange: prev >= 0 && cur >= 0 && prev !== cur ? { from: prev, to: cur } : null,
     });
 
     const token = await googleAccessToken(decryptToken(google.encryptedRefreshToken, googleTokenScope(tenant.organizationId)));
