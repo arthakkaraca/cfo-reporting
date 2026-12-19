@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   QBO_ACCOUNTING_SCOPE,
   QBO_AUTHORIZE_URL,
-  QBO_SANDBOX_API_URL,
+  qboApiBaseUrl,
   QBO_TOKEN_URL,
   type QboConfig,
 } from "./config";
@@ -150,8 +150,7 @@ export async function getCompanyName(
 ): Promise<string> {
   const encodedRealmId = encodeURIComponent(realmId);
   const url = new URL(
-    `/v3/company/${encodedRealmId}/companyinfo/${encodedRealmId}`,
-    QBO_SANDBOX_API_URL,
+    `/v3/company/${encodedRealmId}/companyinfo/${encodedRealmId}`, qboApiBaseUrl(),
   );
 
   let response: Response;

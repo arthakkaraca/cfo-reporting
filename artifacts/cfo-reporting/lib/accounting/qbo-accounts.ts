@@ -1,5 +1,5 @@
 import "server-only";
-import { QBO_SANDBOX_API_URL } from "../qbo/config";
+import { qboApiBaseUrl } from "../qbo/config";
 import { AccountingError } from "./errors";
 
 const invalid = () => new AccountingError(502, "invalid_source_data", "QuickBooks returned incomplete or invalid account data. Existing accounts were preserved.");
@@ -78,7 +78,7 @@ export async function retrieveAllAccounts(realmId: string, getToken: (rejectedTo
   const deadline = Date.now() + 120_000;
   while (true) {
     if (Date.now() > deadline || all.length >= 100_000) throw new AccountingError(503, "sync_limit", "Account synchronization exceeded its safety limit. Existing accounts were preserved.");
-    const url = new URL(`/v3/company/${encodeURIComponent(realmId)}/query`, QBO_SANDBOX_API_URL);
+    const url = new URL(`/v3/company/${encodeURIComponent(realmId)}/query`, qboApiBaseUrl());
     url.searchParams.set("query", `SELECT * FROM Account WHERE Active IN (true, false) ORDERBY Id STARTPOSITION ${start} MAXRESULTS ${ACCOUNT_PAGE_SIZE}`);
     url.searchParams.set("minorversion", "75");
     const request = async () => {

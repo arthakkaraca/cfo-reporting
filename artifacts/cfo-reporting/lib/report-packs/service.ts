@@ -1,0 +1,167 @@
+import "server-only";
+import { and, eq } from "drizzle-orm";
+import { z } from "zod";
+import { db, accountsTable } from "@workspace/db";
+import { AccessError, requireCompany, requireConnectionManager, type Tenant } from "../access";
+import { AccountingError } from "../accounting/errors";
+import { getValidAccessToken } from "../qbo/token-store";
+import { QboRefreshRevokedError } from "../qbo/oauth";
+import { qboEnvironment } from "../qbo/config";
+import { decryptToken } from "../qbo/encryption";
+import { connectionIdentity, readHierarchy } from "../financial/service";
+import { aggregateFinancials } from "../financial/aggregation";
+import { completedMonth, reportingPeriods, validateMonth } from "../financial/periods";
+import { parseProfitAndLoss, qboFinancialReader, reportPreferences } from "../financial/qbo-reports";
+import { periodKeys, type AccountingBasis, type FinancialSnapshot, type PeriodKey, type SourceReport } from "../financial/types";
+import { columnFor, flattenReport, groupTotal, totalColumn, ReportShapeError, type ReportTable } from "./qbo-table";
+import { computeKpis, type PeriodTotals } from "./kpis";
+import { buildTabs, type PackData } from "./layout";
+import { createFolder, createSpreadsheet, folderUsable, googleAccessToken, GoogleError } from "./google";
+import { finishRun, getCompanyFolder, getGoogleConnection, listRuns, saveCompanyFolder, setRootFolder, startRun, type PackRun } from "./store";
+
+export const googleTokenScope = (organizationId: string) => `google:${organizationId}`;
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const monthLabel = (month: string) => `${MONTHS[Number(month.slice(5, 7)) - 1]} ${month.slice(0, 4)}`;
+const dateLabel = (iso: string) => `${MONTHS[Number(iso.slice(5, 7)) - 1]} ${Number(iso.slice(8, 10))}, ${iso.slice(0, 4)}`;
+
+export type PackView = {
+  company: { id: string; name: string }; canGenerate: boolean; qboConnected: boolean; qboEnvironment: "production" | "sandbox";
+  google: { connected: boolean; email: string | null }; defaultMonth: string; runs: PackRun[];
+};
+
+export async function getPackView(tenant: Tenant, companyId: string): Promise<PackView> {
+  const company = await requireCompany(tenant, companyId);
+  const [identity, google, runs] = await Promise.all([
+    connectionIdentity(tenant, companyId), getGoogleConnection(tenant.organizationId), listRuns(tenant.organizationId, companyId),
+  ]);
+  return {
+    company: { id: company.id, name: company.name }, canGenerate: tenant.role !== "MEMBER", qboConnected: !!identity,
+    qboEnvironment: qboEnvironment(), google: { connected: !!google, email: google?.email ?? null }, defaultMonth: completedMonth(), runs,
+  };
+}
+
+const input = z.object({ month: z.string(), basis: z.enum(["Cash", "Accrual", "Company"]).default("Company") }).strict();
+
+/** Native QBO section totals used for KPIs; works for any P&L layout. */
+function totalsOf(table: ReportTable): PeriodTotals {
+  const col = totalColumn(table), out: PeriodTotals = {};
+  for (const g of ["Income", "COGS", "GrossProfit", "Expenses", "NetOperatingIncome", "OtherIncome", "OtherExpenses", "NetOtherIncome", "NetIncome"]) {
+    const v = groupTotal(table, g, col);
+    if (v !== null) out[g] = String(v);
+  }
+  if (table.noData) for (const g of ["Income", "NetIncome"]) out[g] ??= "0";
+  return out;
+}
+
+export async function generatePack(tenant: Tenant, companyId: string, raw: unknown): Promise<PackView> {
+  requireConnectionManager(tenant);
+  const company = await requireCompany(tenant, companyId);
+  const parsed = input.safeParse(raw);
+  if (!parsed.success) throw new AccountingError(400, "invalid_pack_request", "Choose a reporting month and accounting basis.");
+  const month = validateMonth(parsed.data.month);
+  const identity = await connectionIdentity(tenant, companyId);
+  if (!identity) throw new AccountingError(409, "qbo_not_connected", "Connect this company to QuickBooks before generating reports.");
+  const google = await getGoogleConnection(tenant.organizationId);
+  if (!google) throw new AccountingError(409, "google_not_connected", "Connect Google Drive before generating reports.");
+
+  const runId = await startRun(tenant.organizationId, companyId, tenant.userId, month, parsed.data.basis);
+  if (!runId) throw new AccountingError(409, "pack_in_progress", "A report pack is already being generated for this company. Wait for it to finish.");
+  try {
+    const read = await qboFinancialReader(identity.realmId, rejected => getValidAccessToken(tenant, companyId, rejected));
+    const preferences = reportPreferences(await read("preferences"));
+    const basis: AccountingBasis = parsed.data.basis === "Company" ? preferences.basis : parsed.data.basis;
+    const periods = reportingPeriods(month, preferences.fiscalYearStartMonth);
+    const pl = (start: string, end: string, extra: Record<string, string> = {}) =>
+      read("reports/ProfitAndLoss", { start_date: start, end_date: end, accounting_method: basis, summarize_column_by: "Total", ...extra });
+
+    const [plRaw, plByMonthRaw, bsRaw, cfRaw, arRaw, apRaw] = await Promise.all([
+      Promise.all(periodKeys.map(p => pl(periods[p].start, periods[p].end))),
+      pl(periods.ytd.start, periods.current.end, { summarize_column_by: "Month" }),
+      read("reports/BalanceSheet", { start_date: periods.priorMonth.start, end_date: periods.current.end, accounting_method: basis, summarize_column_by: "Month" }),
+      read("reports/CashFlow", { start_date: periods.ytd.start, end_date: periods.current.end, summarize_column_by: "Month" }),
+      read("reports/AgedReceivables", { report_date: periods.current.end }),
+      read("reports/AgedPayables", { report_date: periods.current.end }),
+    ]);
+    const plTables = Object.fromEntries(periodKeys.map((p, i) => [p, flattenReport(plRaw[i], "ProfitAndLoss")])) as Record<PeriodKey, ReportTable>;
+    const plByMonth = flattenReport(plByMonthRaw, "ProfitAndLoss");
+    const balanceSheet = flattenReport(bsRaw, "BalanceSheet");
+    const cashFlow = flattenReport(cfRaw, "CashFlow");
+    const ar = flattenReport(arRaw, "AgedReceivables");
+    const ap = flattenReport(apRaw, "AgedPayables");
+    const warnings: string[] = [];
+
+    // Management P&L uses the company's account mapping (Reporting Setup).
+    let management: PackData["management"] = null, ebitda: { current: number | null; ytd: number | null } | null = null;
+    let reconciliation: PackData["reconciliation"] = [], unmappedAccounts: PackData["unmappedAccounts"] = [];
+    const hierarchy = await readHierarchy(tenant, companyId);
+    if (!hierarchy) warnings.push("No Management P&L template is assigned to this company, so the Management P&L tab is omitted. Set it up under Reporting Setup / Account Mapping.");
+    else {
+      try {
+        const reports = Object.fromEntries(periodKeys.map((p, i) => [p, parseProfitAndLoss(plRaw[i], periods[p], basis)])) as Record<PeriodKey, SourceReport>;
+        const snapshot: FinancialSnapshot = { version: 1, month, basis, fiscalYearStartMonth: preferences.fiscalYearStartMonth, reports };
+        const local = await db.select().from(accountsTable).where(and(eq(accountsTable.companyId, companyId), eq(accountsTable.integrationId, identity.integrationId)));
+        const result = aggregateFinancials(snapshot, local, hierarchy);
+        management = { templateName: hierarchy.name, sections: result.sections };
+        const labels: Record<PeriodKey, string> = { current: monthLabel(month), priorMonth: "Prior month", priorYear: "Same month last year", ytd: "Fiscal YTD" };
+        reconciliation = periodKeys.map(p => ({ period: labels[p], qboNetIncome: result.reconciliation[p].qboNetIncome,
+          mappedNetIncome: result.reconciliation[p].mappedNetIncome, unmappedNetIncome: result.reconciliation[p].unmappedNetIncome,
+          reconciled: result.reconciliation[p].reconciled && Number(result.reconciliation[p].unmappedNetIncome) === 0 }));
+        unmappedAccounts = result.accounts.filter(a => !a.reportLineId && (Number(a.values.current) !== 0 || Number(a.values.ytd) !== 0))
+          .map(a => ({ name: a.name, current: a.values.current, ytd: a.values.ytd }));
+        if (unmappedAccounts.length) warnings.push(`${unmappedAccounts.length} account(s) with activity are not mapped to the Management P&L. See the Notes tab.`);
+        const row = result.sections.flatMap(s => s.rows).find(r => !r.percentage && r.name.toLowerCase().replace(/[^a-z]/g, "") === "ebitda");
+        if (row) ebitda = { current: row.values.current === null ? null : Number(row.values.current), ytd: row.values.ytd === null ? null : Number(row.values.ytd) };
+      } catch (e) {
+        if (!(e instanceof AccountingError)) throw e;
+        warnings.push(`Management P&L could not be built (${e.message}) The QuickBooks reports in this pack are unaffected.`);
+      }
+    }
+    const cur = columnFor(balanceSheet, periods.current.end), prev = balanceSheet.columns.findIndex(c => c.endDate === periods.priorMonth.end);
+    const assets = groupTotal(balanceSheet, "TotalAssets", cur), liabEq = groupTotal(balanceSheet, "TotalLiabilitiesAndEquity", cur);
+    if (assets !== null && liabEq !== null && Math.abs(assets - liabEq) > 0.005) warnings.push("The Balance Sheet does not balance in QuickBooks for this month-end. Review before sending.");
+
+    const kpis = computeKpis({
+      monthEnd: periods.current.end, priorMonthEnd: periods.priorMonth.end,
+      current: totalsOf(plTables.current), priorMonth: totalsOf(plTables.priorMonth), priorYear: totalsOf(plTables.priorYear), ytd: totalsOf(plTables.ytd),
+      balanceSheet, ar, ap, ebitda,
+    });
+    const data: PackData = {
+      companyName: company.name, month, monthLabel: monthLabel(month), basis, currency: plTables.current.currency ?? "USD",
+      generatedAt: new Date().toISOString().replace("T", " ").slice(0, 16) + " UTC",
+      fiscalYearLabel: `Starts in ${MONTHS[preferences.fiscalYearStartMonth - 1]}`,
+      kpis, management, plByMonth, balanceSheet, cashFlow, ar, ap, reconciliation, unmappedAccounts, warnings,
+    };
+    const tabs = buildTabs(data, {
+      ytdPeriod: `${dateLabel(periods.ytd.start)} – ${dateLabel(periods.current.end)}`,
+      bsPeriod: `As of ${dateLabel(periods.current.end)}, compared with ${dateLabel(periods.priorMonth.end)}`,
+      asOf: `As of ${dateLabel(periods.current.end)}`,
+      bsChange: prev >= 0 && cur >= 0 && prev !== cur ? { from: prev, to: cur } : null,
+    });
+
+    const token = await googleAccessToken(decryptToken(google.encryptedRefreshToken, googleTokenScope(tenant.organizationId)));
+    let root = google.rootFolderId;
+    if (!root || !(await folderUsable(token, root))) {
+      root = await createFolder(token, "CFO Reporting");
+      await setRootFolder(tenant.organizationId, root);
+    }
+    let folder = await getCompanyFolder(tenant.organizationId, companyId);
+    if (!folder || !(await folderUsable(token, folder))) {
+      folder = await createFolder(token, company.name, root);
+      await saveCompanyFolder(tenant.organizationId, companyId, folder);
+    }
+    const sheet = await createSpreadsheet(token, folder, `${company.name} - Financial Pack - ${month} (${basis})`, tabs);
+    await finishRun(runId, sheet);
+  } catch (error) {
+    const message = error instanceof QboRefreshRevokedError ? "QuickBooks authorization expired. Reconnect this company under Companies."
+      : error instanceof GoogleError ? error.message
+      : error instanceof ReportShapeError ? error.message
+      : error instanceof AccountingError || error instanceof AccessError ? error.message
+      : "The report pack could not be generated. Please try again.";
+    if (!(error instanceof AccountingError || error instanceof AccessError || error instanceof GoogleError || error instanceof ReportShapeError || error instanceof QboRefreshRevokedError)) {
+      console.error("report pack generation failed", error instanceof Error ? error.name : "unknown");
+    }
+    await finishRun(runId, { error: message });
+    throw new AccountingError(error instanceof GoogleError && error.code === "auth_revoked" ? 409 : 502, "pack_failed", message);
+  }
+  return getPackView(tenant, companyId);
+}

@@ -1,0 +1,18 @@
+.rp { max-width: 1080px; }
+.rp h2 { margin: 28px 0 10px; font-size: 1.05rem; }
+.rp-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; margin-top: 18px; padding: 14px 18px; border: 1px solid #dfe2d8; border-radius: 10px; background: var(--surface, #fff); }
+.rp-card p { margin: 2px 0 0; color: #737d75; font-size: 12px; }
+.rp-card strong { font-size: 13px; }
+.rp-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px; margin-top: 18px; }
+.rp-field { display: grid; gap: 4px; font-size: .8rem; font-weight: 600; }
+.rp-field input, .rp-field select { padding: 7px 10px; border: 1px solid #c9d0d9; border-radius: 6px; font: inherit; background: #fff; min-height: 38px; }
+.rp-contents { margin: 10px 0 0; padding-left: 18px; color: #4f5b53; font-size: 12px; line-height: 1.8; columns: 2; }
+.rp-table { width: 100%; border-collapse: collapse; font-size: .85rem; border: 1px solid #dfe2d8; border-radius: 8px; overflow: hidden; }
+.rp-table th, .rp-table td { padding: 9px 12px; border-bottom: 1px solid #e8e9e1; text-align: left; vertical-align: top; }
+.rp-table thead th { background: #f4f4ec; font-size: .7rem; text-transform: uppercase; letter-spacing: .06em; color: #6b766d; }
+.rp-badge { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: .72rem; font-weight: 700; }
+.rp-badge.succeeded { background: #e0f2e8; color: #1d5a3b; }
+.rp-badge.failed { background: #fbe3e1; color: #8a1c15; }
+.rp-badge.running { background: #fff3d6; color: #7a5200; }
+.rp-err { display: block; margin-top: 4px; color: #8a1c15; font-size: .78rem; }
+.rp-env { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 99px; background: #fff3d6; color: #7a5200; font-size: .7rem; font-weight: 700; vertical-align: middle; }

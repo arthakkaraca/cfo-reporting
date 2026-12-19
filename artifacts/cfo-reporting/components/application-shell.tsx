@@ -75,6 +75,7 @@ export default function ApplicationShell({ organizationName, companies, selectio
             {link("accounts", "Chart of Accounts", featureHref("accounts"), feature === "accounts")}
           </>}
           {workspace === "reporting" && <>
+            {link("report-packs", "Report Packs (Google Sheets)", featureHref("report-packs"), feature === "report-packs")}
             {link("management-pl", "Management P&L", featureHref("management-pl"), feature === "management-pl")}
             {link("reporting", "Reporting Setup / Account Mapping", featureHref("reporting"), feature === "reporting")}
             {link("financial-statements", "Financial Statements", featureHref("financial-statements"), feature === "financial-statements" || path.startsWith("/financial-statements/"))}

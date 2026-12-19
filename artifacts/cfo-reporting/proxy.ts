@@ -17,9 +17,11 @@ export default clerkMiddleware(
     const isCompanyPage =
       pathname === "/companies" || pathname.startsWith("/companies/");
     const isWorkspacePage =
-      pathname === "/workspaces" || pathname.startsWith("/workspaces/");
+      pathname === "/workspaces" || pathname.startsWith("/workspaces/") ||
+      pathname === "/report-packs";
     const isQboApi =
-      pathname === "/api/qbo" || pathname.startsWith("/api/qbo/");
+      pathname === "/api/qbo" || pathname.startsWith("/api/qbo/") ||
+      pathname.startsWith("/api/google/");
 
     const { userId } = await auth();
     if (!isCompanyPage && !isWorkspacePage && !isQboApi) {

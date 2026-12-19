@@ -25,7 +25,7 @@ export async function connectionIdentity(tenant: Tenant, companyId: string) {
     ));
   return row ? { integrationId: row.integrationId, realmId: row.realmId, sourceIdentity: createHash("sha256").update(row.realmId).digest("hex") } : null;
 }
-async function readHierarchy(tenant: Tenant, companyId: string): Promise<Hierarchy | null> {
+export async function readHierarchy(tenant: Tenant, companyId: string): Promise<Hierarchy | null> {
   const [assignment] = await db.select({ id: reportTemplatesTable.id, name: reportTemplatesTable.name, type: reportTemplatesTable.reportType })
     .from(companyReportTemplatesTable).innerJoin(reportTemplatesTable, and(eq(reportTemplatesTable.id, companyReportTemplatesTable.templateId), eq(reportTemplatesTable.organizationId, tenant.organizationId)))
     .where(and(eq(companyReportTemplatesTable.companyId, companyId), eq(companyReportTemplatesTable.organizationId, tenant.organizationId)));
@@ -48,7 +48,7 @@ export async function getFinancialView(tenant: Tenant, companyId: string, reques
     eq(financialReportSnapshotsTable.month, month),
   )).orderBy(desc(financialReportSnapshotsTable.fetchedAt), desc(financialReportSnapshotsTable.id)).limit(1) : [];
   const limitations = [
-    "Only saved QBO sandbox report actuals are shown. Members never initiate provider refreshes. Snapshots remain readable until an owner/admin refreshes them.",
+    "Only saved QBO report actuals are shown. Members never initiate provider refreshes. Snapshots remain readable until an owner/admin refreshes them.",
     "Four QBO report requests are not a single point-in-time export. Each period is reconciled to its own returned native report.",
     "YTD uses the Company's QBO fiscal-year start. The default completed month is determined in UTC.",
     "Management calculations include mapped P&L accounts only and use QBO source categories. Unmapped activity remains in source reconciliation.",
@@ -83,7 +83,7 @@ export async function refreshFinancials(tenant: Tenant, companyId: string, input
   if (!parsed.success) throw new AccountingError(400, "invalid_financial_request", "Select a reporting month. Other reporting or identity overrides are not accepted.");
   const month = validateMonth(parsed.data.month);
   const identity = await connectionIdentity(tenant, companyId);
-  if (!identity) throw new AccountingError(409, "qbo_not_connected", "Connect this Company's QuickBooks sandbox before refreshing financial actuals.");
+  if (!identity) throw new AccountingError(409, "qbo_not_connected", "Connect this Company's QuickBooks before refreshing financial actuals.");
   try {
     await db.transaction(async tx => {
       const lock = await tx.execute<{ acquired: boolean }>(sql`select pg_try_advisory_xact_lock(hashtextextended(${"financial-actuals:" + companyId}, 0)) as acquired`);

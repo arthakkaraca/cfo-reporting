@@ -3,6 +3,20 @@ export const QBO_TOKEN_URL =
   "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer";
 export const QBO_SANDBOX_API_URL =
   "https://sandbox-quickbooks.api.intuit.com";
+export const QBO_PRODUCTION_API_URL = "https://quickbooks.api.intuit.com";
+
+/**
+ * QBO_ENVIRONMENT=production points every data call at real client books.
+ * Anything else (including unset) keeps the sandbox. Production requires the
+ * Intuit app's Production keys in QBO_CLIENT_ID / QBO_CLIENT_SECRET, and
+ * companies connected against the sandbox must be reconnected.
+ */
+export function qboEnvironment(): "production" | "sandbox" {
+  return process.env.QBO_ENVIRONMENT?.trim().toLowerCase() === "production" ? "production" : "sandbox";
+}
+export function qboApiBaseUrl(): string {
+  return qboEnvironment() === "production" ? QBO_PRODUCTION_API_URL : QBO_SANDBOX_API_URL;
+}
 export const QBO_ACCOUNTING_SCOPE = "com.intuit.quickbooks.accounting";
 export const QBO_CALLBACK_PATH = "/api/qbo/callback";
 export const QBO_STATE_COOKIE = "qbo_oauth_state";

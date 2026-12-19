@@ -104,7 +104,7 @@ export async function refreshMonthlyStatements(tenant: Tenant, companyId: string
   const { userId: clerkId } = await auth();
   if (!clerkId) throw new AccessError(401, "Sign in to continue.");
   const identity = await connectionIdentity(tenant, companyId);
-  if (!identity) throw new AccountingError(409, "qbo_not_connected", "Connect this company's QuickBooks sandbox before synchronizing.");
+  if (!identity) throw new AccountingError(409, "qbo_not_connected", "Connect this company's QuickBooks before synchronizing.");
   const requestKey = createHash("sha256").update(`${companyId}:${options.month}:${options.basis}:${options.type}:${parsed.data.requestKey}`).digest("hex");
   const client = await pool.connect();
   let committing = false, discard = false, jobId: string;

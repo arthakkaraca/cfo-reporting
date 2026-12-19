@@ -116,6 +116,29 @@ node --conditions=react-server artifacts/cfo-reporting/.local/financial-test.cjs
 node lib/db/financial-migration.test.cjs
 ```
 
+## Report Packs → Google Sheets (Phase 1 reporting)
+
+Reporting → **Report Packs** (`/report-packs`, `/companies/[companyId]/report-packs`). An OWNER/ADMIN picks a month and basis (company default, Accrual or Cash) and clicks Generate. The server pulls live from QBO and writes one formatted Google Sheet into Google Drive under `CFO Reporting / <Company>`. MEMBER can open past packs only.
+
+Tabs: Summary (KPIs), Management P&L (uses the company's Reporting Setup mapping; omitted with a warning if no template), P&L by Month (fiscal YTD), Balance Sheet (prior vs current month-end with change), Cash Flow by Month (fiscal YTD), AR Aging, AP Aging, Notes (reconciliation of QBO net income vs mapped, unmapped accounts with activity).
+
+Code: `lib/report-packs/` — `qbo-table.ts` (generic QBO report flattener), `kpis.ts`, `layout.ts` (tabs/cells, pure), `google.ts` (OAuth, Drive, Sheets over HTTPS), `store.ts` (tables), `service.ts` (orchestration). Routes: `/api/companies/[companyId]/report-packs` (GET view, POST generate), `/api/google/connect|callback|disconnect`.
+
+Tables `report_google_connections`, `report_company_folders`, `report_pack_runs` are additive and created on first use (`CREATE TABLE IF NOT EXISTS`); the same SQL is in `lib/db/migrations/report-packs.sql`. No existing table changes.
+
+Google uses one Drive connection per firm with the `drive.file` scope (the app only sees files it created). The refresh token is encrypted with `QBO_TOKEN_ENCRYPTION_KEY` (AAD `google:<organizationId>`).
+
+Regression (pure, no network):
+```sh
+artifacts/api-server/node_modules/.bin/esbuild artifacts/cfo-reporting/lib/report-packs/report-packs.test.ts --bundle --platform=node --format=cjs --outfile=artifacts/cfo-reporting/.local/report-packs-test.cjs
+node artifacts/cfo-reporting/.local/report-packs-test.cjs
+```
+
+### Required secrets
+- `QBO_ENVIRONMENT=production` to use real client books (default is sandbox). Use the Intuit app's **Production** keys for `QBO_CLIENT_ID` / `QBO_CLIENT_SECRET`, register the production redirect URI, and reconnect each company.
+- `QBO_CLIENT_SECRET` lives in Replit Secrets only — never in `.replit`.
+- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` (`https://<app-domain>/api/google/callback`) from a Google Cloud OAuth client (Web application) with the Drive API and Sheets API enabled.
+
 ## Runtime configuration
 
 The app must run as a Node.js Next.js server in production; static export cannot serve the OAuth callback or status routes. Configure `QBO_CLIENT_ID`, `QBO_CLIENT_SECRET`, and `QBO_REDIRECT_URI` in the environment, with the redirect URI registered at Intuit matching `/api/qbo/callback`.

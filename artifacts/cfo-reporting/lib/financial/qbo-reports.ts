@@ -1,5 +1,5 @@
 import "server-only";
-import { QBO_SANDBOX_API_URL } from "../qbo/config";
+import { qboApiBaseUrl } from "../qbo/config";
 import { AccountingError } from "../accounting/errors";
 import { decimal, units } from "./decimal";
 import type { AccountingBasis, Category, Period, SourceReport } from "./types";
@@ -113,8 +113,8 @@ export function parseProfitAndLoss(payload: unknown, period: Period, basis: Acco
 
 export async function qboFinancialReader(realmId: string, getToken: (rejected?: string) => Promise<string>) {
   let token = await getToken();
-  return async (resource: "preferences" | "reports/ProfitAndLoss" | "reports/BalanceSheet", parameters: Record<string, string> = {}): Promise<unknown> => {
-    const url = new URL(`/v3/company/${encodeURIComponent(realmId)}/${resource}`, QBO_SANDBOX_API_URL);
+  return async (resource: "preferences" | "reports/ProfitAndLoss" | "reports/BalanceSheet" | "reports/CashFlow" | "reports/AgedReceivables" | "reports/AgedPayables", parameters: Record<string, string> = {}): Promise<unknown> => {
+    const url = new URL(`/v3/company/${encodeURIComponent(realmId)}/${resource}`, qboApiBaseUrl());
     for (const [key, value] of Object.entries(parameters)) url.searchParams.set(key, value);
     url.searchParams.set("minorversion", "75");
     const request = async () => {
