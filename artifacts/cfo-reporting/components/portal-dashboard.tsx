@@ -113,7 +113,7 @@ function PlanSection({ plan, firmName }: { plan: NonNullable<PortalView["plan"]>
       <div className="pt-tiles" style={{ marginTop: 14 }}>{p.scenarios.map(s => <div className="pt-tile" key={s.key}>
         <div className="pt-tile-label">{s.label} scenario, {ml(s.startMonth)} – {ml(s.endMonth)}</div>
         <div className="pt-tile-value">{m(s.totals.netIncome)}</div>
-        <div className="pt-tile-sub">Net income · revenue {m(s.totals.revenue)}</div>
+        <div className="pt-tile-sub">Net income · revenue {m(s.totals.revenue)}{s.totals.operatingIncome !== undefined ? ` · net operating income ${m(s.totals.operatingIncome)}` : ""}</div>
         <div className="pt-tile-sub">Ending cash {m(s.endingCash)} · runway {s.runwayMonths === null ? `beyond ${ml(s.endMonth)}` : `${s.runwayMonths} months`}</div>
       </div>)}</div>
       <div className="pt-charts">

@@ -21,6 +21,8 @@ const tabs = fpaTabs("Brava", m);
 assert.deepEqual(tabs.map(t => t.title), ["Budget vs Actual YTD", "Variance by Month", "Budget", "Scenarios", "Forecast Base", "Forecast Upside", "Forecast Downside"]);
 for (const tab of tabs) for (const r of tab.rows) for (const c of r.cells) assert.ok(c.v === null || typeof c.v === "string" || Number.isFinite(c.v), `${tab.title}: bad cell ${String(c.v)}`);
 assert.ok(tabs.find(t => t.title === "Forecast Base")!.rows.some(r => r.cells[0]?.v === "Cash from operations"), "Sheet has the projected cash flow");
+assert.ok(tabs.find(t => t.title === "Forecast Base")!.rows.some(r => r.cells[0]?.v === "Net operating income"));
+assert.ok(tabs.find(t => t.title === "Budget vs Actual YTD")!.rows.some(r => r.cells[0]?.v === "Net operating income"));
 const ranged = buildModel(2026, 1, budget, {}, snap, { from: "2027-01", to: "2027-12" });
 assert.equal(ranged.forecasts.base!.startMonth, "2027-01"); assert.equal(ranged.forecasts.base!.months.length, 12);
 assert.ok(fpaTabs("Brava", ranged).find(t => t.title === "Scenarios")!.rows[1]!.cells[0]!.v!.toString().includes("Jan 27 – Dec 27"));

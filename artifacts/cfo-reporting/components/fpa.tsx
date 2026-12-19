@@ -213,6 +213,7 @@ function ForecastPanel({ view, money, busy, onSave, onRange }: { view: FpaView; 
       <tr><td>Revenue</td>{fc.map(s => <td key={s} className="num">{money(m.forecasts[s]!.totals.revenue)}</td>)}</tr>
       <tr><td>Gross profit</td>{fc.map(s => <td key={s} className="num">{money(m.forecasts[s]!.totals.grossProfit)}</td>)}</tr>
       <tr><td>Operating expenses</td>{fc.map(s => <td key={s} className="num">{money(m.forecasts[s]!.totals.opex)}</td>)}</tr>
+      <tr className="fpa-total"><td>Net operating income</td>{fc.map(s => <td key={s} className="num">{money(m.forecasts[s]!.totals.operatingIncome)}</td>)}</tr>
       <tr className="fpa-total"><td>Net income</td>{fc.map(s => <td key={s} className="num">{money(m.forecasts[s]!.totals.netIncome)}</td>)}</tr>
       <tr><td>Ending cash</td>{fc.map(s => <td key={s} className="num">{money(m.forecasts[s]!.endingCash)}</td>)}</tr>
       <tr><td>Cash runway from {ml(first.firstOpenMonth)}</td>{fc.map(s => { const r = m.forecasts[s]!.runwayMonths; return <td key={s} className={`num ${r !== null && r < 6 ? "fpa-bad" : ""}`}>{runway(r)}</td>; })}</tr>
@@ -270,7 +271,7 @@ function AccountTable({ f, cols, accounts, money, overrides, canEdit, onChange }
   const cats = ["Income", "COGS", "Expenses", "OtherIncome", "OtherExpenses"];
   const total = (vals: number[]) => vals.reduce((s, v) => s + v, 0);
   const cells = (vals: number[]) => <>{cols.map(c => <td key={c.key} className={colClass(c)}>{money(aggregate(vals, c.idx, "sum"))}</td>)}<td className="num fpa-agg">{money(total(vals))}</td></>;
-  const sum = (key: "revenue" | "cogs" | "grossProfit" | "opex" | "otherNet" | "netIncome", label: string) =>
+  const sum = (key: "revenue" | "cogs" | "grossProfit" | "opex" | "operatingIncome" | "otherNet" | "netIncome", label: string) =>
     <tr className="fpa-total" key={key}><th scope="row" className="fpa-stick">{label}</th>{accounts ? <td></td> : null}{cells(f.months.map(x => x[key]))}</tr>;
   return <div className="fpa-scroll"><table className="rp-table fpa-table fpa-frozen">
     <thead><tr><th className="fpa-stick">Account</th>{accounts ? <th>Rule</th> : null}{cols.map(c => <th key={c.key} className={colClass(c)}>{c.label}</th>)}<th className="num fpa-agg">Period total</th></tr></thead>
@@ -289,7 +290,7 @@ function AccountTable({ f, cols, accounts, money, overrides, canEdit, onChange }
             {cells(l.values)}</tr>; })] : [];
       if (c === "Income") rows.push(sum("revenue", "Total revenue"));
       if (c === "COGS") rows.push(sum("cogs", "Total cost of goods sold"), sum("grossProfit", "Gross profit"));
-      if (c === "Expenses") rows.push(sum("opex", "Total operating expenses"));
+      if (c === "Expenses") rows.push(sum("opex", "Total operating expenses"), sum("operatingIncome", "Net operating income"));
       return rows;
     })}
     {!accounts && f.lines.some(l => l.category === "OtherIncome" || l.category === "OtherExpenses") ? sum("otherNet", "Other income (net)") : null}

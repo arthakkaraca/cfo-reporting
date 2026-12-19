@@ -68,8 +68,8 @@ export function fpaTabs(company: string, m: Model): SheetTab[] {
     tabs.push({ title: "Scenarios", freezeRows: 4, widths: [300, ...fcs.map(() => 140)], rows: [
       ...head(company, "Scenario comparison", `Forecast ${monthLabel(m.forecasts[fcs[0]!]!.startMonth)} – ${monthLabel(m.forecasts[fcs[0]!]!.endMonth)}`),
       { style: "header", cells: [t(""), ...fcs.map(s => t(SCENARIO_LABEL[s]))] },
-      ...([["Revenue", "revenue"], ["Gross profit", "grossProfit"], ["Operating expenses", "opex"], ["Net income", "netIncome"]] as const)
-        .map(([l, k]) => ({ style: (k === "netIncome" ? "total" : "normal") as SheetRow["style"], cells: [t(l), ...fcs.map(s => n(m.forecasts[s]!.totals[k]))] })),
+      ...([["Revenue", "revenue"], ["Gross profit", "grossProfit"], ["Operating expenses", "opex"], ["Net operating income", "operatingIncome"], ["Net income", "netIncome"]] as const)
+        .map(([l, k]) => ({ style: (k === "netIncome" || k === "operatingIncome" ? "total" : "normal") as SheetRow["style"], cells: [t(l), ...fcs.map(s => n(m.forecasts[s]!.totals[k]))] })),
       { style: "normal", cells: [t("Ending cash"), ...fcs.map(s => n(m.forecasts[s]!.endingCash))] },
       { style: "normal", cells: [t(`Cash runway from ${monthLabel(m.forecasts[fcs[0]!]!.firstOpenMonth)}`), ...fcs.map(s => t(runwayText(m.forecasts[s]!)))] },
       { style: "blank", cells: [] }, { style: "section", cells: [t("Assumptions")] },
@@ -86,7 +86,7 @@ export function fpaTabs(company: string, m: Model): SheetTab[] {
       const total = (vals: number[]) => n(Math.round(vals.reduce((x, y) => x + y, 0) * 100) / 100);
       const rows: SheetRow[] = [...head(company, `${SCENARIO_LABEL[s]} forecast by account`, `${monthLabel(f.startMonth)} – ${monthLabel(f.endMonth)} · each account from its own last-3-month run-rate`),
         { style: "header", cells: [t(""), ...f.months.map(x => t(monthLabel(x.month))), t("Period total"), t("Basis")] }];
-      const sumRow = (label: string, key: "revenue" | "cogs" | "grossProfit" | "opex" | "otherNet" | "netIncome"): SheetRow =>
+      const sumRow = (label: string, key: "revenue" | "cogs" | "grossProfit" | "opex" | "operatingIncome" | "otherNet" | "netIncome"): SheetRow =>
         ({ style: "total", cells: [t(label), ...f.months.map(x => n(x[key])), total(f.months.map(x => x[key])), t("")] });
       for (const c of CATEGORIES) {
         const ls = f.lines.filter(l => l.category === c);
@@ -95,7 +95,7 @@ export function fpaTabs(company: string, m: Model): SheetTab[] {
         for (const l of ls) rows.push({ style: "normal", cells: [t(`    ${l.name}`), ...l.values.map(v => n(v)), total(l.values), t(l.rule)] });
         if (c === "Income") rows.push(sumRow("Total revenue", "revenue"));
         if (c === "COGS") { rows.push(sumRow("Total cost of goods sold", "cogs")); rows.push(sumRow("Gross profit", "grossProfit")); }
-        if (c === "Expenses") rows.push(sumRow("Total operating expenses", "opex"));
+        if (c === "Expenses") rows.push(sumRow("Total operating expenses", "opex"), sumRow("Net operating income", "operatingIncome"));
       }
       const cf = (label: string, key: keyof CashFlow, style: SheetRow["style"] = "normal", periodTotal = true): SheetRow =>
         ({ style, cells: [t(label), ...f.months.map(x => n(x.cashFlow[key])), periodTotal ? total(f.months.map(x => x.cashFlow[key])) : t("")] });
@@ -121,7 +121,7 @@ export type FpaPayload = {
   bva: { key: string; label: string; kind: BvaRow["kind"]; ytd: BvaRow["ytd"]; fullYearBudget: number; monthly: { actual: number | null; budget: number }[] }[];
   scenarios: { key: ScenarioKey; label: string; startMonth: string; endMonth: string;
     months: { month: string; revenue: number; netIncome: number; cash: number; operating: number; investing: number; financing: number; other: number }[];
-    totals: { revenue: number; netIncome: number }; endingCash: number; runwayMonths: number | null }[];
+    totals: { revenue: number; operatingIncome: number; netIncome: number }; endingCash: number; runwayMonths: number | null }[];
 };
 /** What clients see: category totals and accounts for budget vs actual, plus scenario results (no internal assumptions detail). */
 export function fpaPayload(m: Model): FpaPayload {
@@ -130,6 +130,6 @@ export function fpaPayload(m: Model): FpaPayload {
     scenarios: SCENARIOS.filter(s => m.forecasts[s]).map(s => { const f = m.forecasts[s]!; return { key: s, label: SCENARIO_LABEL[s], startMonth: f.startMonth, endMonth: f.endMonth,
       months: f.months.map(x => ({ month: x.month, revenue: x.revenue, netIncome: x.netIncome, cash: x.cash,
         operating: x.cashFlow.operating, investing: x.cashFlow.investing, financing: x.cashFlow.financing, other: x.cashFlow.other })),
-      totals: { revenue: f.totals.revenue, netIncome: f.totals.netIncome }, endingCash: f.endingCash, runwayMonths: f.runwayMonths }; }) };
+      totals: { revenue: f.totals.revenue, operatingIncome: f.totals.operatingIncome, netIncome: f.totals.netIncome }, endingCash: f.endingCash, runwayMonths: f.runwayMonths }; }) };
 }
 export { CATEGORIES };

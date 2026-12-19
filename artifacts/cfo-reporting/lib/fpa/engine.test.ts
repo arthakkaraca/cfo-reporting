@@ -31,7 +31,7 @@ assert.deepEqual(acct("5").values, [400, null, null]);
 assert.deepEqual(acct("20").values, [100, 150, null], "parent own activity = section total − sub-accounts");
 assert.equal(acct("21").category, "Expenses");
 const jan = totalsFor(parsed.accounts, 0), feb = totalsFor(parsed.accounts, 1);
-assert.deepEqual(jan, { revenue: 1000, cogs: 400, grossProfit: 600, opex: 500, otherNet: 0, netIncome: 100 });
+assert.deepEqual(jan, { revenue: 1000, cogs: 400, grossProfit: 600, opex: 500, operatingIncome: 100, otherNet: 0, netIncome: 100 });
 assert.equal(feb.netIncome, 1200 - 0 - 550);
 
 // Budget seed: prior year × growth, by category.
@@ -59,6 +59,9 @@ assert.equal(r("1").months[2]!.actual, null, "future months show budget only");
 assert.equal(r("50").fullYearBudget, 0, "unbudgeted account still shown");
 assert.deepEqual([r("netIncome").ytd.actual, r("netIncome").ytd.budget], [2200 - 230, 2200 - 210]);
 assert.equal(r("1").fullYearBudget, 13200);
+const keys = bva.map(x => x.key);
+assert.equal(keys.indexOf("operatingIncome"), keys.indexOf("Expenses") + 1, "net operating income right after operating expenses");
+assert.deepEqual([r("operatingIncome").ytd.actual, r("operatingIncome").ytd.budget], [2200 - 230, 2200 - 210]);
 
 // Forecast, account by account. 3 closed months; each account's run-rate is its own 3-month average.
 const hm = ["2026-01", "2026-02", "2026-03"];
@@ -88,7 +91,10 @@ assert.equal(g.months[2]!.opex, round(800 + 200 * 1.05 ** 3 + 500));
 const gm = forecast(hm, hist, { cash: 0, ar: 0, ap: 0 }, { ...defaultDrivers("base"), grossMarginPct: 70 });
 assert.equal(gm.months[0]!.cogs, 300); assert.equal(gm.lines.find(l => l.name === "Materials")!.rule, "Scaled to 70% gross margin");
 // Totals always equal the sum of the account lines.
-for (const fc of [f, g, gm]) fc.months.forEach((m, k) => assert.equal(round(fc.lines.reduce((s, l) => s + (l.category === "Income" ? l.values[k]! : -l.values[k]!), 0)), m.netIncome));
+for (const fc of [f, g, gm]) fc.months.forEach((m, k) => {
+  assert.equal(round(fc.lines.reduce((s, l) => s + (l.category === "Income" ? l.values[k]! : -l.values[k]!), 0)), m.netIncome);
+  assert.equal(m.operatingIncome, round(m.grossProfit - m.opex));
+});
 // Forecast period: default 12 months after last closed; clamped to the first open month and 36 months.
 assert.deepEqual(forecastRange("2026-11"), { from: "2026-12", to: "2027-11" });
 assert.deepEqual(forecastRange("2026-11", { from: "2027-01", to: "2027-12" }), { from: "2027-01", to: "2027-12" });

@@ -86,11 +86,11 @@ export function parsePnlByMonth(payload: unknown, months: string[]): MonthlyByAc
 }
 
 // ---------- totals ----------
-export type Totals = { revenue: number; cogs: number; grossProfit: number; opex: number; otherNet: number; netIncome: number };
+export type Totals = { revenue: number; cogs: number; grossProfit: number; opex: number; operatingIncome: number; otherNet: number; netIncome: number };
 export function totalsFor(accounts: { category: Category; values: (number | null)[] }[], i: number): Totals {
   const sum = (c: Category) => accounts.filter(a => a.category === c).reduce((s, a) => s + (a.values[i] ?? 0), 0);
   const revenue = sum("Income"), cogs = sum("COGS"), opex = sum("Expenses"), otherNet = sum("OtherIncome") - sum("OtherExpenses");
-  return { revenue, cogs, grossProfit: revenue - cogs, opex, otherNet, netIncome: revenue - cogs - opex + otherNet };
+  return { revenue, cogs, grossProfit: revenue - cogs, opex, operatingIncome: revenue - cogs - opex, otherNet, netIncome: revenue - cogs - opex + otherNet };
 }
 
 // ---------- budget ----------
@@ -109,7 +109,7 @@ export function seedBudget(prior: MonthlyByAccount, growth: { revenuePct: number
 // ---------- budget vs actual ----------
 export type VarianceCell = { actual: number | null; budget: number; variance: number | null; variancePct: number | null; favorable: boolean | null };
 export type BvaRow = { key: string; label: string; kind: "account" | "total"; category: Category | null; months: VarianceCell[]; ytd: VarianceCell; fullYearBudget: number };
-const isIncomeLike = (key: string) => ["Income", "OtherIncome", "revenue", "grossProfit", "netIncome", "otherNet"].includes(key);
+const isIncomeLike = (key: string) => ["Income", "OtherIncome", "revenue", "grossProfit", "operatingIncome", "netIncome", "otherNet"].includes(key);
 function cell(actual: number | null, budget: number, incomeLike: boolean): VarianceCell {
   if (actual === null) return { actual, budget, variance: null, variancePct: null, favorable: null };
   const variance = round2(actual - budget);
@@ -152,6 +152,10 @@ export function budgetVsActual(budget: BudgetLine[], actuals: MonthlyByAccount, 
     if (c === "COGS") {
       const gp = (v: Record<Category, number>) => v.Income - v.COGS;
       out.push(row("grossProfit", "Gross profit", "total", null, combine(gp, "actual"), combine(gp, "budget") as number[]));
+    }
+    if (c === "Expenses") {
+      const noi = (v: Record<Category, number>) => v.Income - v.COGS - v.Expenses;
+      out.push(row("operatingIncome", "Net operating income", "total", null, combine(noi, "actual"), combine(noi, "budget") as number[]));
     }
   }
   const ni = (v: Record<Category, number>) => v.Income - v.COGS - v.Expenses + v.OtherIncome - v.OtherExpenses;
@@ -275,7 +279,7 @@ export function forecast(historyMonths: string[], accounts: AccountSeries[], bal
   let cash = balances.cash, ar = balances.ar, ap = balances.ap, runway: number | null = null;
   const allMonths: ForecastMonth[] = fMonths.map((month, k) => {
     const t = totalsFor(lines.map(l => ({ category: l.category, values: l.values })), k);
-    const r = { revenue: round2(t.revenue), cogs: round2(t.cogs), grossProfit: round2(t.grossProfit), opex: round2(t.opex), otherNet: round2(t.otherNet), netIncome: round2(t.netIncome) };
+    const r = { revenue: round2(t.revenue), cogs: round2(t.cogs), grossProfit: round2(t.grossProfit), opex: round2(t.opex), operatingIncome: round2(t.operatingIncome), otherNet: round2(t.otherNet), netIncome: round2(t.netIncome) };
     const newAr = round2(r.revenue * dso / 30), newAp = round2((r.cogs + r.opex) * dpo / 30);
     const items = d.cashItems.filter(c => c.month === month);
     const byKind = (kind: CashItemKind) => round2(items.filter(c => (c.kind ?? "other") === kind).reduce((s, c) => s + c.amount, 0));
@@ -291,7 +295,7 @@ export function forecast(historyMonths: string[], accounts: AccountSeries[], bal
   const months = allMonths.slice(skip);
   for (const l of lines) l.values = l.values.slice(skip);
   const sum = (f: (m: ForecastMonth) => number) => round2(months.reduce((s, m) => s + f(m), 0));
-  const totalsAll = { revenue: sum(m => m.revenue), cogs: sum(m => m.cogs), grossProfit: sum(m => m.grossProfit), opex: sum(m => m.opex), otherNet: sum(m => m.otherNet), netIncome: sum(m => m.netIncome) };
+  const totalsAll = { revenue: sum(m => m.revenue), cogs: sum(m => m.cogs), grossProfit: sum(m => m.grossProfit), opex: sum(m => m.opex), operatingIncome: sum(m => m.operatingIncome), otherNet: sum(m => m.otherNet), netIncome: sum(m => m.netIncome) };
   return { startMonth, endMonth, firstOpenMonth: firstOpen, base: { revenue: round2(baseRevenue), grossMarginPct: round2(d.grossMarginPct ?? trailingGm), opex: round2(avg(t => t.opex)), otherNet: round2(avg(t => t.otherNet)), dsoDays: round2(dso), dpoDays: round2(dpo) },
     months, lines, runwayMonths: runway, endingCash: months[months.length - 1]!.cash, totals: totalsAll };
 }
