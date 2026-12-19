@@ -19,6 +19,22 @@ import { buildTabs, type PackData } from "./layout";
 import { createFolder, createSpreadsheet, folderUsable, googleAccessToken, GoogleError, replaceSpreadsheet } from "./google";
 import { findPreviousSheet, finishRun, getCompanyFolder, getGoogleConnection, listRuns, saveCompanyFolder, setRootFolder, startRun, type PackRun } from "./store";
 
+/** Runs at most `n` calls of `fn` at once. */
+export function limited<A extends unknown[], R>(n: number, fn: (...args: A) => Promise<R>) {
+  let active = 0; const queue: (() => void)[] = [];
+  return async (...args: A): Promise<R> => {
+    if (active >= n) await new Promise<void>(resolve => queue.push(resolve)); // slot handed over by a finishing call
+    else active++;
+    try { return await fn(...args); }
+    finally { const next = queue.shift(); if (next) next(); else active--; }
+  };
+}
+function reportLabel(resource: string, p: Record<string, string>): string {
+  const name = resource.replace("reports/", "").replace(/([a-z])([A-Z])/g, "$1 $2");
+  const when = p.report_date ?? (p.start_date && p.end_date ? `${p.start_date} to ${p.end_date}` : p.end_date);
+  return when ? `${name} (${when})` : name;
+}
+
 export const googleTokenScope = (organizationId: string) => `google:${organizationId}`;
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const monthLabel = (month: string) => `${MONTHS[Number(month.slice(5, 7)) - 1]} ${month.slice(0, 4)}`;
@@ -67,7 +83,20 @@ export async function generatePack(tenant: Tenant, companyId: string, raw: unkno
   const runId = await startRun(tenant.organizationId, companyId, tenant.userId, month, parsed.data.basis);
   if (!runId) throw new AccountingError(409, "pack_in_progress", "A report pack is already being generated for this company. Wait for it to finish.");
   try {
-    const read = await qboFinancialReader(identity.realmId, rejected => getValidAccessToken(tenant, companyId, rejected));
+    const rawRead = await qboFinancialReader(identity.realmId, rejected => getValidAccessToken(tenant, companyId, rejected));
+    // QuickBooks allows about 10 concurrent requests per company and throttles bursts, so
+    // run at most 4 at a time and retry a refused request twice with a pause.
+    const read = limited(4, async (resource: Parameters<typeof rawRead>[0], parameters: Record<string, string> = {}) => {
+      for (let attempt = 0; ; attempt++) {
+        try { return await rawRead(resource, parameters); }
+        catch (e) {
+          if (!(e instanceof AccountingError) || e.code !== "financial_provider_unavailable") throw e;
+          if (attempt >= 2) throw new AccountingError(e.status, "pack_report_unavailable",
+            `QuickBooks did not return the ${reportLabel(resource, parameters)} report after 3 tries. Wait a minute and generate again.`);
+          await new Promise(r => setTimeout(r, 1500 * (attempt + 1)));
+        }
+      }
+    });
     const preferences = reportPreferences(await read("preferences"));
     const basis: AccountingBasis = parsed.data.basis === "Company" ? preferences.basis : parsed.data.basis;
     const periods = reportingPeriods(month, preferences.fiscalYearStartMonth);
