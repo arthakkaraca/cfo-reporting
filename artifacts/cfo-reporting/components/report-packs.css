@@ -17,3 +17,8 @@
 .rp-err { display: block; margin-top: 4px; color: #8a1c15; font-size: .78rem; }
 .rp-env { font-family: var(--sans, system-ui, sans-serif); letter-spacing: normal; line-height: 1.6; display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 99px; background: #fff3d6; color: #7a5200; font-size: .7rem; font-weight: 700; vertical-align: middle; }
 .rp-check { display: flex; align-items: center; gap: 8px; font-size: .8rem; color: #4f5b53; max-width: 300px; min-height: 38px; }
+.rp-publish { display: grid; gap: 6px; margin-top: 6px; min-width: 260px; }
+.rp-publish textarea { width: 100%; padding: 8px; border: 1px solid #c9d0d9; border-radius: 6px; font: inherit; font-size: 12px; }
+.rp-publish span { display: flex; gap: 6px; }
+.rp-linkbtn { display: inline; margin: 0 8px 0 0; padding: 0; border: 0; background: none; color: #1b4d3e; font: inherit; font-size: .8rem; text-decoration: underline; cursor: pointer; }
+.rp-muted { color: #8b9288; font-size: .78rem; }

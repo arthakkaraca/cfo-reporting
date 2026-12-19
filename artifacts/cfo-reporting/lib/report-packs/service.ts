@@ -16,8 +16,10 @@ import { periodKeys, type AccountingBasis, type FinancialSnapshot, type PeriodKe
 import { columnFor, compareReports, flattenReport, groupTotal, totalColumn, ReportShapeError, type ReportTable } from "./qbo-table";
 import { computeKpis, type PeriodTotals } from "./kpis";
 import { buildTabs, type PackData } from "./layout";
+import { computeTrend, trailingMonths } from "../portal/trend";
+import type { DashboardPayload } from "../portal/types";
 import { createFolder, createSpreadsheet, folderUsable, googleAccessToken, GoogleError, replaceSpreadsheet } from "./google";
-import { findPreviousSheet, finishRun, getCompanyFolder, getGoogleConnection, listRuns, saveCompanyFolder, setRootFolder, startRun, type PackRun } from "./store";
+import { findPreviousSheet, finishRun, saveSnapshot, getCompanyFolder, getGoogleConnection, listRuns, saveCompanyFolder, setRootFolder, startRun, type PackRun } from "./store";
 
 /** Runs at most `n` calls of `fn` at once. */
 export function limited<A extends unknown[], R>(n: number, fn: (...args: A) => Promise<R>) {
@@ -106,7 +108,9 @@ export async function generatePack(tenant: Tenant, companyId: string, raw: unkno
     const lastYear = (iso: string) => `${Number(iso.slice(0, 4)) - 1}${iso.slice(4)}`;
     const ytdPrior = { start: lastYear(periods.ytd.start), end: periods.priorYear.end }; // same dates, one year earlier
     const bs = (extra: Record<string, string>) => read("reports/BalanceSheet", { accounting_method: basis, ...extra });
-    const [plRaw, plByMonthRaw, plYtdPriorRaw, bsByMonthRaw, bsCurRaw, bsPriorRaw, cfRaw, arRaw, apRaw] = await Promise.all([
+    const trailing = trailingMonths(month);
+    const trendStart = trailing[0]!.start;
+    const [plRaw, plByMonthRaw, plYtdPriorRaw, bsByMonthRaw, bsCurRaw, bsPriorRaw, cfRaw, arRaw, apRaw, plTrendRaw, bsTrendRaw] = await Promise.all([
       Promise.all(periodKeys.map(p => pl(periods[p].start, periods[p].end))),
       pl(periods.ytd.start, periods.current.end, { summarize_column_by: "Month" }),
       pl(ytdPrior.start, ytdPrior.end),
@@ -116,7 +120,10 @@ export async function generatePack(tenant: Tenant, companyId: string, raw: unkno
       read("reports/CashFlow", { start_date: periods.ytd.start, end_date: periods.current.end, summarize_column_by: "Month" }),
       read("reports/AgedReceivables", { report_date: periods.current.end }),
       read("reports/AgedPayables", { report_date: periods.current.end }),
+      pl(trendStart, periods.current.end, { summarize_column_by: "Month" }),
+      bs({ start_date: trendStart, end_date: periods.current.end, summarize_column_by: "Month" }),
     ]);
+    const trend = computeTrend(month, flattenReport(plTrendRaw, "ProfitAndLoss"), flattenReport(bsTrendRaw, "BalanceSheet"));
     const plTables = Object.fromEntries(periodKeys.map((p, i) => [p, flattenReport(plRaw[i], "ProfitAndLoss")])) as Record<PeriodKey, ReportTable>;
     const plByMonth = flattenReport(plByMonthRaw, "ProfitAndLoss");
     const ytdLabel = (from: string, to: string) => `${dateLabel(from)} – ${dateLabel(to)}`;
@@ -201,6 +208,12 @@ export async function generatePack(tenant: Tenant, companyId: string, raw: unkno
     const previous = parsed.data.replaceExisting ? await findPreviousSheet(tenant.organizationId, companyId, month, parsed.data.basis) : null;
     const sheet = (previous ? await replaceSpreadsheet(token, previous, tabs) : null)
       ?? await createSpreadsheet(token, folder, `${company.name} - Financial Pack - ${month} (${basis})`, tabs);
+    const payload: DashboardPayload = {
+      version: 1, companyName: company.name, month, monthLabel: data.monthLabel, basis, currency: data.currency,
+      generatedAt: data.generatedAt, kpis, trend, // Internal tabs (reconciliation notes, KPI sheet with "check before sending" warnings) stay firm-only.
+      tabs: tabs.filter(t => t.title !== "Notes" && t.title !== "KPI Summary"),
+    };
+    await saveSnapshot(runId, payload);
     await finishRun(runId, sheet);
   } catch (error) {
     const message = error instanceof QboRefreshRevokedError ? "QuickBooks authorization expired. Reconnect this company under Companies."

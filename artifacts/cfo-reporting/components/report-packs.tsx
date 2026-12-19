@@ -1,6 +1,7 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { PackView } from "@/lib/report-packs/service";
+import type { ClientAccessRow } from "@/lib/portal/types";
 import "./report-packs.css";
 
 const when = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(); };
@@ -19,6 +20,25 @@ export default function ReportPacks({ initial, notice }: { initial: PackView; no
   const [basis, setBasis] = useState<"Company" | "Accrual" | "Cash">("Company");
   const [busy, setBusy] = useState(false);
   const [replaceExisting, setReplaceExisting] = useState(true);
+  const [publishing, setPublishing] = useState<string | null>(null); // run id whose note editor is open
+  const [note, setNote] = useState("");
+  const [clients, setClients] = useState<ClientAccessRow[] | null>(null);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [message, setMessage] = useState<string | null>(null);
+  const portalApi = `/api/companies/${encodeURIComponent(initial.company.id)}/portal`;
+  useEffect(() => { fetch(portalApi, { credentials: "include" }).then(r => r.ok ? r.json() : null).then(b => b && setClients(b.clients)).catch(() => {}); }, [portalApi]);
+
+  async function portal(body: Record<string, unknown>) {
+    setError(null); setMessage(null);
+    const res = await fetch(portalApi, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const out = await res.json().catch(() => null) as { error?: string; message?: string; clients?: ClientAccessRow[] } | null;
+    if (!res.ok) { setError(out?.error ?? `Request failed (${res.status}).`); return false; }
+    if (out?.clients) setClients(out.clients);
+    if (out?.message) setMessage(out.message);
+    const refreshed = await fetch(api, { credentials: "include" }).then(r => r.ok ? r.json() : null).catch(() => null);
+    if (refreshed) setView(refreshed);
+    return true;
+  }
   const [error, setError] = useState<string | null>(null);
   const [lastUrl, setLastUrl] = useState<string | null>(null);
   const returnTo = `/companies/${view.company.id}/report-packs`;
@@ -85,12 +105,36 @@ export default function ReportPacks({ initial, notice }: { initial: PackView; no
 
     <h2>History</h2>
     {view.runs.length === 0 ? <p className="co-copy">No report packs yet.</p> :
-    <table className="rp-table"><thead><tr><th>Month</th><th>Basis</th><th>Status</th><th>Created</th><th>Sheet</th></tr></thead>
+    <table className="rp-table"><thead><tr><th>Month</th><th>Basis</th><th>Status</th><th>Created</th><th>Sheet</th><th>Client dashboard</th></tr></thead>
       <tbody>{view.runs.map(r => <tr key={r.id}>
         <td>{r.month}</td><td>{r.basis === "Company" ? "Company default" : r.basis}</td>
         <td><span className={`rp-badge ${r.status}`}>{r.status === "succeeded" ? "Ready" : r.status === "failed" ? "Failed" : "Generating"}</span>{r.error ? <span className="rp-err">{r.error}</span> : null}</td>
         <td>{when(r.createdAt)}</td>
         <td>{r.spreadsheetUrl ? <a href={r.spreadsheetUrl} target="_blank" rel="noopener noreferrer">Open</a> : "–"}</td>
+        <td>{r.published ? <span className="rp-badge succeeded">Published</span> : null}
+          {view.canGenerate && r.status === "succeeded" && r.hasSnapshot ? <>
+            {publishing === r.id ? <div className="rp-publish">
+              <textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={5000} rows={4} placeholder="Optional note for the client, e.g. highlights for the month" />
+              <span><button type="button" className="co-btn co-btn-sm" onClick={async () => { if (await portal({ action: "publish", runId: r.id, commentary: note })) setPublishing(null); }}>{r.published ? "Update" : "Publish"}</button>
+                <button type="button" className="co-btn co-btn-sm co-btn-quiet" onClick={() => setPublishing(null)}>Cancel</button></span>
+            </div> : <button type="button" className="rp-linkbtn" onClick={() => { setPublishing(r.id); setNote(""); }}>{r.published ? "Edit note" : "Publish…"}</button>}
+            {r.published && publishing !== r.id ? <button type="button" className="rp-linkbtn" onClick={() => portal({ action: "unpublish", month: r.month })}>Unpublish</button> : null}
+          </> : r.status === "succeeded" && !r.hasSnapshot ? <span className="rp-muted">Generate again to publish</span> : null}
+        </td>
       </tr>)}</tbody></table>}
+
+    <h2>Client dashboard access</h2>
+    <p className="co-copy">Invited people sign in and see only {view.company.name}&apos;s published months: KPIs, trends, your note and the reports. <a href={`/portal/${view.company.id}`} target="_blank" rel="noopener noreferrer">Preview the client dashboard</a></p>
+    {message ? <div className="co-notice" style={{ marginTop: 12 }} role="status">{message}</div> : null}
+    {view.canGenerate ? <form className="rp-form" onSubmit={async (e) => { e.preventDefault(); if (await portal({ action: "invite", email: inviteEmail })) setInviteEmail(""); }}>
+      <label className="rp-field">Client email<input type="email" required value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} placeholder="name@client.com" /></label>
+      <button type="submit" className="co-btn">Invite</button>
+    </form> : null}
+    {clients === null ? null : clients.length === 0 ? <p className="co-copy" style={{ marginTop: 12 }}>No one has access yet.</p> :
+    <table className="rp-table" style={{ marginTop: 12 }}><thead><tr><th>Email</th><th>Status</th><th>Invited</th><th></th></tr></thead>
+      <tbody>{clients.map(c => <tr key={c.id}><td>{c.email}</td>
+        <td><span className={`rp-badge ${c.status === "active" ? "succeeded" : c.status === "revoked" ? "failed" : "running"}`}>{c.status === "active" ? "Signed in" : c.status === "revoked" ? "Removed" : "Invited"}</span></td>
+        <td>{when(c.invitedAt)}</td>
+        <td>{view.canGenerate && c.status !== "revoked" ? <button type="button" className="rp-linkbtn" onClick={() => portal({ action: "revoke", id: c.id })}>Remove access</button> : null}</td></tr>)}</tbody></table>}
   </main>;
 }

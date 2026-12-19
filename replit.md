@@ -139,6 +139,18 @@ node artifacts/cfo-reporting/.local/report-packs-test.cjs
 - `QBO_CLIENT_SECRET` lives in Replit Secrets only — never in `.replit`.
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` (`https://<app-domain>/api/google/callback`) from a Google Cloud OAuth client (Web application) with the Drive API and Sheets API enabled.
 
+## Client dashboard (Phase 2)
+
+Firm side, on each company's Report Packs page: every successful run saves a frozen dashboard snapshot (KPIs, trailing 12-month trend, report tabs, excluding the internal Notes and KPI Summary tabs). **Publish…** puts that run on the client dashboard for its month, with an optional note; publishing another run for the same month replaces it; **Unpublish** removes it. **Client dashboard access** invites people by email (Clerk invitation email; redirect to /sign-up) and removes access.
+
+Client side, `/portal` and `/portal/[companyId]?month=YYYY-MM`: KPI tiles, the firm's note, trend charts, Budget vs Actual (when present), report tabs with CSV download and print. Clients only ever see published months; no QuickBooks calls happen on client page loads. Sign-in and sign-up land on `/home`, which sends firm members to `/workspaces` and clients to their dashboard.
+
+Isolation: clients are never organization members, so every firm page and API (which require membership) stays closed to them. A client's companies come from `client_access` rows matching one of their **verified** Clerk emails; the first account to claim an invitation is bound to it (`clerk_user_id`), so another account with the same unverified/added email cannot reuse it. Firm members can preview any of their firm's company dashboards.
+
+Tables (additive, created on first use, same SQL as `lib/report-packs/store.ts`): `report_pack_snapshots`, `dashboard_publications`, `client_access`.
+
+Branding: the firm name comes from the organization. To show a logo, add `artifacts/cfo-reporting/public/brand/logo.svg` (or `logo.png` / `logo.jpg`).
+
 ## Runtime configuration
 
 The app must run as a Node.js Next.js server in production; static export cannot serve the OAuth callback or status routes. Configure `QBO_CLIENT_ID`, `QBO_CLIENT_SECRET`, and `QBO_REDIRECT_URI` in the environment, with the redirect URI registered at Intuit matching `/api/qbo/callback`.

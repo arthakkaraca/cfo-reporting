@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { columnFor, compareReports, flattenReport, groupTotal, totalColumn } from "./qbo-table";
 import { agingOver60, agingTotal, computeKpis } from "./kpis";
 import { buildTabs, type PackData } from "./layout";
+import { computeTrend, trailingMonths } from "../portal/trend";
 
 const col = (title: string, start?: string, end?: string) => ({ ColTitle: title, ColType: "Money", ...(start ? { MetaData: [{ Name: "StartDate", Value: start }, { Name: "EndDate", Value: end }] } : {}) });
 const data = (label: string, id: string | null, ...values: string[]) => ({ type: "Data", ColData: [{ value: label, ...(id ? { id } : {}) }, ...values.map(value => ({ value }))] });
@@ -148,4 +149,25 @@ assert.equal(gpPct.cells[4]!.v, null);
 assert.ok(tabs.find(t => t.title === "Cash Flow")!.rows.some(r => r.cells[0]?.v === "No activity for this period."));
 assert.ok(tabs.find(t => t.title === "KPI Summary")!.rows.some(r => String(r.cells[0]?.v).includes("Example warning")));
 for (const tab of tabs) for (const r of tab.rows) for (const c of r.cells) assert.ok(c.v === null || typeof c.v === "string" || Number.isFinite(c.v), `${tab.title}: bad cell`);
+// --- 12-month trend ---
+const months = trailingMonths("2026-11");
+assert.equal(months.length, 12); assert.equal(months[0]!.month, "2025-12"); assert.equal(months[11]!.end, "2026-11-30");
+assert.equal(trailingMonths("2026-02")[0]!.start, "2025-03-01"); assert.equal(trailingMonths("2028-02")[11]!.end, "2028-02-29");
+const plMonthly = {
+  Header: { ReportName: "ProfitAndLoss", Currency: "USD" },
+  Columns: { Column: [{ ColTitle: "", ColType: "Account" }, col("Oct 2026", "2026-10-01", "2026-10-31"), col("Nov 2026", "2026-11-01", "2026-11-30"), { ColTitle: "Total", ColType: "Money" }] },
+  Rows: { Row: [
+    section("Income", "Income", [data("Sales", "1", "80000.00", "100000.00", "180000.00")], "80000.00", "100000.00", "180000.00"),
+    section("COGS", "Cost of Goods Sold", [data("COGS", "80", "30000.00", "40000.00", "70000.00")], "30000.00", "40000.00", "70000.00"),
+    { type: "Section", group: "GrossProfit", Summary: { ColData: [{ value: "Gross Profit" }, { value: "50000.00" }, { value: "60000.00" }, { value: "110000.00" }] } },
+    { type: "Section", group: "NetIncome", Summary: { ColData: [{ value: "Net Income" }, { value: "5000.00" }, { value: "10000.00" }, { value: "15000.00" }] } },
+  ] },
+};
+const trend = computeTrend("2026-11", flattenReport(plMonthly, "ProfitAndLoss"), bs);
+const nov = trend[11]!, oct = trend[10]!, dec = trend[0]!;
+assert.deepEqual([nov.revenue, nov.grossProfit, nov.netIncome, nov.cash, nov.ar, nov.ap], [100000, 60000, 10000, 100000, 50000, 30000]);
+assert.deepEqual([oct.revenue, oct.netIncome, oct.cash, oct.ap], [80000, 5000, 120000, 20000]);
+assert.deepEqual([dec.revenue, dec.cash], [null, null]); // months QuickBooks didn't return stay blank, not zero
+assert.equal(nov.label, "Nov 26");
+
 console.log(`PASS report-packs: ${kpis.length} KPIs, ${tabs.length} tabs, comparison merge`);

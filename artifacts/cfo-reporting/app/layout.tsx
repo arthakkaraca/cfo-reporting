@@ -35,8 +35,8 @@ export default async function RootLayout({
           afterSignOutUrl={`${clerkBasePath}/`}
           signInUrl={`${clerkBasePath}/sign-in`}
           signUpUrl={`${clerkBasePath}/sign-up`}
-          signInForceRedirectUrl={`${clerkBasePath}/workspaces`}
-          signUpForceRedirectUrl={`${clerkBasePath}/workspaces`}
+          signInForceRedirectUrl={`${clerkBasePath}/home`}
+          signUpForceRedirectUrl={`${clerkBasePath}/home`}
           localization={{
             signIn: {
               start: {

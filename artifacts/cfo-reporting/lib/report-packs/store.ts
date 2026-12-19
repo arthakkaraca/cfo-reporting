@@ -36,6 +36,34 @@ CREATE TABLE IF NOT EXISTS report_pack_runs (
   finished_at timestamptz
 );
 CREATE INDEX IF NOT EXISTS report_pack_runs_company_idx ON report_pack_runs (company_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS report_pack_snapshots (
+  run_id uuid PRIMARY KEY REFERENCES report_pack_runs(id),
+  payload jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS dashboard_publications (
+  company_id uuid NOT NULL REFERENCES companies(id),
+  organization_id uuid NOT NULL REFERENCES organizations(id),
+  month text NOT NULL,
+  run_id uuid NOT NULL REFERENCES report_pack_runs(id),
+  commentary text,
+  published_by_user_id uuid,
+  published_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (company_id, month)
+);
+CREATE TABLE IF NOT EXISTS client_access (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL REFERENCES organizations(id),
+  company_id uuid NOT NULL REFERENCES companies(id),
+  email text NOT NULL,
+  clerk_user_id text,
+  invited_by_user_id uuid,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  accepted_at timestamptz,
+  revoked_at timestamptz,
+  UNIQUE (company_id, email)
+);
+CREATE INDEX IF NOT EXISTS client_access_email_idx ON client_access (email);
 `;
 
 let ready: Promise<void> | null = null;
@@ -93,9 +121,10 @@ export async function saveCompanyFolder(organizationId: string, companyId: strin
     ON CONFLICT (company_id) DO UPDATE SET folder_id = EXCLUDED.folder_id, organization_id = EXCLUDED.organization_id`, [companyId, organizationId, folderId]);
 }
 
-export type PackRun = { id: string; month: string; basis: string; status: "running" | "succeeded" | "failed"; spreadsheetUrl: string | null; error: string | null; createdAt: string; finishedAt: string | null };
+export type PackRun = { id: string; month: string; basis: string; status: "running" | "succeeded" | "failed"; spreadsheetUrl: string | null; error: string | null; createdAt: string; finishedAt: string | null; hasSnapshot: boolean; published: boolean };
 const runRow = (r: Record<string, any>): PackRun => ({ id: r.id, month: r.month, basis: r.basis, status: r.status, spreadsheetUrl: r.spreadsheet_url,
-  error: r.error, createdAt: r.created_at.toISOString(), finishedAt: r.finished_at?.toISOString() ?? null });
+  error: r.error, createdAt: r.created_at.toISOString(), finishedAt: r.finished_at?.toISOString() ?? null,
+  hasSnapshot: !!r.has_snapshot, published: !!r.published });
 
 export async function startRun(organizationId: string, companyId: string, userId: string, month: string, basis: string): Promise<string | null> {
   await ensureReportPackSchema();
@@ -114,7 +143,11 @@ export async function finishRun(id: string, result: { spreadsheetId: string; url
 }
 export async function listRuns(organizationId: string, companyId: string): Promise<PackRun[]> {
   await ensureReportPackSchema();
-  const { rows } = await pool.query(`SELECT * FROM report_pack_runs WHERE organization_id = $1 AND company_id = $2 ORDER BY created_at DESC LIMIT 50`, [organizationId, companyId]);
+  const { rows } = await pool.query(`SELECT r.*, (s.run_id IS NOT NULL) AS has_snapshot, (p.run_id IS NOT NULL) AS published
+    FROM report_pack_runs r
+    LEFT JOIN report_pack_snapshots s ON s.run_id = r.id
+    LEFT JOIN dashboard_publications p ON p.run_id = r.id AND p.company_id = r.company_id
+    WHERE r.organization_id = $1 AND r.company_id = $2 ORDER BY r.created_at DESC LIMIT 50`, [organizationId, companyId]);
   return rows.map(runRow);
 }
 
@@ -124,4 +157,8 @@ export async function findPreviousSheet(organizationId: string, companyId: strin
     WHERE organization_id = $1 AND company_id = $2 AND month = $3 AND basis = $4 AND status = 'succeeded' AND spreadsheet_id IS NOT NULL
     ORDER BY created_at DESC LIMIT 1`, [organizationId, companyId, month, basis]);
   return rows[0]?.spreadsheet_id ?? null;
+}
+
+export async function saveSnapshot(runId: string, payload: unknown) {
+  await pool.query("INSERT INTO report_pack_snapshots (run_id, payload) VALUES ($1, $2) ON CONFLICT (run_id) DO UPDATE SET payload = EXCLUDED.payload", [runId, JSON.stringify(payload)]);
 }
