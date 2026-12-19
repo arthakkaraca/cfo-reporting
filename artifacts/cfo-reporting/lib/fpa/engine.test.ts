@@ -60,18 +60,34 @@ assert.equal(r("50").fullYearBudget, 0, "unbudgeted account still shown");
 assert.deepEqual([r("netIncome").ytd.actual, r("netIncome").ytd.budget], [2200 - 230, 2200 - 210]);
 assert.equal(r("1").fullYearBudget, 13200);
 
-// Forecast: flat base from last 3 months, AR/AP at current days, runway when cash runs out.
-const hist = [1, 2, 3].map(i => ({ month: `2026-0${i}`, totals: { revenue: 1000, cogs: 400, grossProfit: 600, opex: 700, otherNet: 0, netIncome: -100 } }));
-const f = forecast(hist, { cash: 250, ar: 1000, ap: 330 }, defaultDrivers("base"));
+// Forecast, account by account. 3 closed months; each account's run-rate is its own 3-month average.
+const hm = ["2026-01", "2026-02", "2026-03"];
+const A = (id: string, name: string, category: any, v: number[]) => ({ id, name, category, values: v });
+const hist = [A("1", "Sales", "Income", [900, 1000, 1100]), A("2", "Materials", "COGS", [360, 400, 440]),
+  A("3", "Rent", "Expenses", [500, 500, 500]), A("4", "Marketing", "Expenses", [200, 200, 200]), A("9", "Old", "Expenses", [0, 0, 0])];
+const f = forecast(hm, hist, { cash: 250, ar: 1100, ap: 342 }, defaultDrivers("base"));
 assert.equal(f.startMonth, "2026-04");
 assert.deepEqual([f.base.revenue, f.base.grossMarginPct, f.base.dsoDays, f.base.dpoDays], [1000, 60, 30, 9]);
-assert.deepEqual([f.months[0]!.revenue, f.months[0]!.netIncome, f.months[0]!.cash], [1000, -100, 150]);
-assert.equal(f.runwayMonths, 2, "cash 250 → 150 → 50 → −50: two full months of runway");
-const up = forecast(hist, { cash: 250, ar: 1000, ap: 330 }, { ...defaultDrivers("base"), revenueGrowthPct: 10, cashItems: [{ month: "2026-04", amount: 5000, label: "Loan" }] });
-assert.equal(up.months[0]!.revenue, 1100);
-assert.equal(up.months[0]!.cash, 250 + (1100 - 440 - 700) - (1100 - 1000) + (round(1140 * 9 / 30) - 330) + 5000);
-assert.equal(up.runwayMonths, null);
-const hire = forecast(hist, { cash: 10000, ar: 1000, ap: 330 }, { ...defaultDrivers("base"), hires: [{ month: "2026-06", monthlyCost: 500, label: "Ops lead" }] });
-assert.deepEqual(hire.months.slice(0, 4).map(m => m.opex), [700, 700, 1200, 1200], "hire cost starts in its month");
+assert.deepEqual(f.lines.map(l => l.name), ["Sales", "Materials", "Marketing", "Rent"], "inactive accounts dropped; ordered by category then name");
+assert.deepEqual([f.months[0]!.revenue, f.months[0]!.cogs, f.months[0]!.opex, f.months[0]!.netIncome], [1000, 400, 700, -100]);
+assert.equal(f.months[0]!.cash, 250 - 100 - (1000 - 1100) + (round(1100 * 9 / 30) - 342));
+const cashPath = f.months.map(m => m.cash);
+assert.equal(f.runwayMonths, cashPath.findIndex(c => c < 0) === -1 ? null : cashPath.findIndex(c => c < 0));
+// Revenue growth: COGS follows revenue; per-account override wins; hires are their own line.
+const g = forecast(hm, hist, { cash: 10000, ar: 1100, ap: 342 }, { ...defaultDrivers("base"), revenueGrowthPct: 10,
+  hires: [{ month: "2026-06", monthlyCost: 500, label: "Ops lead" }],
+  accountOverrides: { "3": { mode: "fixed", amount: 800 }, "4": { mode: "growth", pct: 5 } } });
+const line = (n: string) => g.lines.find(l => l.name === n)!;
+assert.deepEqual(line("Sales").values.slice(0, 2), [1100, 1210]);
+assert.deepEqual(line("Materials").values.slice(0, 2), [440, 484], "COGS follows revenue at its recent ratio");
+assert.deepEqual(line("Rent").values.slice(0, 2), [800, 800]); assert.equal(line("Rent").rule, "Fixed amount");
+assert.deepEqual(line("Marketing").values.slice(0, 2), [210, 220.5]);
+assert.deepEqual(line("New hires").values.slice(0, 4), [0, 0, 500, 500]);
+assert.equal(g.months[2]!.opex, round(800 + 200 * 1.05 ** 3 + 500));
+// Target gross margin scales COGS.
+const gm = forecast(hm, hist, { cash: 0, ar: 0, ap: 0 }, { ...defaultDrivers("base"), grossMarginPct: 70 });
+assert.equal(gm.months[0]!.cogs, 300); assert.equal(gm.lines.find(l => l.name === "Materials")!.rule, "Scaled to 70% gross margin");
+// Totals always equal the sum of the account lines.
+for (const fc of [f, g, gm]) fc.months.forEach((m, k) => assert.equal(round(fc.lines.reduce((s, l) => s + (l.category === "Income" ? l.values[k]! : -l.values[k]!), 0)), m.netIncome));
 function round(n: number) { return Math.round(n * 100) / 100; }
 console.log("PASS fpa engine");

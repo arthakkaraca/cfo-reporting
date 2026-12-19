@@ -65,11 +65,36 @@ export default function Fpa({ initial }: { initial: FpaView }) {
           {k === "bva" ? "Budget vs actual" : k === "budget" ? "Edit budget" : "Forecast & scenarios"}</button>)}
       </div>
       {tab === "bva" ? <Bva view={view} money={money} pct={pct} /> : null}
-      {tab === "budget" ? <BudgetGrid key={view.plan.updatedAt} view={view} money={money} busy={busy} onSave={(budget) => act({ action: "saveBudget", fiscalYear: view.fiscalYear, budget }, "budget")} /> : null}
+      {tab === "budget" ? <>
+        <ExcelBar view={view} busy={busy} onImported={(v) => { setView(v); setMessage(v.message ?? null); setError(null); }} onError={(e) => { setError(e); setMessage(null); }} setBusy={setBusy} />
+        <BudgetGrid key={view.plan.updatedAt} view={view} money={money} busy={busy} onSave={(budget) => act({ action: "saveBudget", fiscalYear: view.fiscalYear, budget }, "budget")} />
+      </> : null}
       {tab === "forecast" ? <ForecastPanel key={view.plan.updatedAt} view={view} money={money} busy={busy} onSave={(scenario, drivers) => act({ action: "saveScenario", fiscalYear: view.fiscalYear, scenario, drivers }, `s-${scenario}`)} /> : null}
       {view.canEdit ? <PublishPanel view={view} busy={busy} onPublish={(commentary) => act({ action: "publish", fiscalYear: view.fiscalYear, commentary }, "publish")} onUnpublish={() => act({ action: "unpublish" }, "unpublish")} /> : null}
     </>}
   </main>;
+}
+
+function ExcelBar({ view, busy, onImported, onError, setBusy }: { view: FpaView; busy: string | null; onImported: (v: FpaView & { message?: string }) => void; onError: (e: string) => void; setBusy: (b: string | null) => void }) {
+  const base = `/api/companies/${encodeURIComponent(view.company.id)}/fpa`;
+  async function upload(file: File) {
+    if (!window.confirm(`Replace the whole ${view.fiscalYear} budget with the contents of “${file.name}”?`)) return;
+    setBusy("import");
+    try {
+      const body = new FormData(); body.set("file", file); body.set("fiscalYear", String(view.fiscalYear));
+      const res = await fetch(`${base}/import`, { method: "POST", credentials: "include", body });
+      const out = await res.json().catch(() => null) as (FpaView & { message?: string; error?: string }) | null;
+      if (!res.ok || !out) onError(out?.error ?? `Import failed (${res.status}).`); else onImported(out);
+    } catch { onError("The upload did not complete. Please try again."); }
+    finally { setBusy(null); }
+  }
+  return <div className="fpa-excel">
+    <a className="co-btn co-btn-sm co-btn-quiet" href={`${base}/template?year=${view.fiscalYear}`}>Download Excel template</a>
+    {view.canEdit ? <label className={`co-btn co-btn-sm${busy ? " is-disabled" : ""}`}>{busy === "import" ? "Importing…" : "Import from Excel"}
+      <input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden disabled={!!busy}
+        onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload(f); }} /></label> : null}
+    <span className="fpa-muted">The template lists every account and month, pre-filled with the current budget. Importing replaces this year&apos;s budget.</span>
+  </div>;
 }
 
 function ExportControl({ view, busy, onExport }: { view: FpaView; busy: string | null; onExport: (share: boolean) => void }) {
@@ -198,13 +223,51 @@ function ForecastPanel({ view, money, busy, onSave }: { view: FpaView; money: (v
         onChange={(items) => upd({ cashItems: items })} amountLabel="Amount" />
       {view.canEdit ? <button type="button" className="co-btn" disabled={!!busy} onClick={() => onSave(sel, draft[sel])}>{busy === `s-${sel}` ? "Recalculating…" : `Save ${SLABEL[sel]} scenario`}</button> : null}
     </div>
-    <h2>{SLABEL[sel]} scenario by month</h2>
-    {m.forecasts[sel] ? <div className="fpa-scroll"><table className="rp-table fpa-table">
-      <thead><tr><th></th>{m.forecasts[sel]!.months.map(x => <th key={x.month} className="num">{ml(x.month)}</th>)}</tr></thead>
-      <tbody>{([["Revenue", "revenue"], ["Gross profit", "grossProfit"], ["Operating expenses", "opex"], ["Net income", "netIncome"], ["Accounts receivable", "ar"], ["Accounts payable", "ap"], ["Cash", "cash"]] as const).map(([l, k]) =>
-        <tr key={k} className={k === "netIncome" || k === "cash" ? "fpa-total" : ""}><td>{l}</td>{m.forecasts[sel]!.months.map(x => <td key={x.month} className={`num ${k === "cash" && x.cash < 0 ? "fpa-bad" : ""}`}>{money(x[k])}</td>)}</tr>)}</tbody>
-    </table></div> : null}
+    <h2>{SLABEL[sel]} scenario by account</h2>
+    <p className="fpa-muted">Each account starts from its own average of the last 3 closed months. Change the rule on any line, then save the scenario to recalculate.</p>
+    {m.forecasts[sel] ? <AccountTable f={m.forecasts[sel]!} money={money} overrides={d.accountOverrides ?? {}} canEdit={view.canEdit}
+      onChange={(o) => upd({ accountOverrides: o })} /> : null}
   </section>;
+}
+
+type Override = NonNullable<Drivers["accountOverrides"]>[string];
+function AccountTable({ f, money, overrides, canEdit, onChange }: { f: NonNullable<FpaView["model"]>["forecasts"]["base"] & object; money: (v: number | null) => string;
+  overrides: Record<string, Override>; canEdit: boolean; onChange: (o: Record<string, Override>) => void }) {
+  const setRule = (id: string, mode: string, value?: number) => {
+    const next = { ...overrides };
+    if (mode === "driver") delete next[id];
+    else if (mode === "growth") next[id] = { mode: "growth", pct: value ?? (overrides[id]?.mode === "growth" ? overrides[id].pct : 0) };
+    else next[id] = { mode: "fixed", amount: value ?? (overrides[id]?.mode === "fixed" ? overrides[id].amount : 0) };
+    onChange(next);
+  };
+  const cats = ["Income", "COGS", "Expenses", "OtherIncome", "OtherExpenses"];
+  const sum = (key: "revenue" | "cogs" | "grossProfit" | "opex" | "netIncome", label: string) =>
+    <tr className="fpa-total" key={key}><td>{label}</td><td></td>{f.months.map(x => <td key={x.month} className="num">{money(x[key])}</td>)}<td className="num">{money(f.months.reduce((s, x) => s + x[key], 0))}</td></tr>;
+  return <div className="fpa-scroll"><table className="rp-table fpa-table">
+    <thead><tr><th>Account</th><th>Rule</th>{f.months.map(x => <th key={x.month} className="num">{ml(x.month)}</th>)}<th className="num">12-month total</th></tr></thead>
+    <tbody>{cats.flatMap(c => {
+      const ls = f.lines.filter(l => l.category === c);
+      if (!ls.length) return [];
+      const rows = [<tr className="fpa-cat" key={`h${c}`}><td colSpan={15}>{CAT_LABEL[c]}</td></tr>,
+        ...ls.map(l => { const o = overrides[l.id]; const editable = canEdit && l.id !== "__hires";
+          return <tr key={l.id}><td className="fpa-indent" title={`Run-rate ${money(l.runRate)} / month`}>{l.name}</td>
+            <td className="fpa-rule">{editable ? <span className="fpa-rulebox">
+              <select value={o?.mode ?? "driver"} onChange={(e) => setRule(l.id, e.target.value)} aria-label={`Rule for ${l.name}`}>
+                <option value="driver">Scenario default</option><option value="growth">Own growth %/mo</option><option value="fixed">Fixed monthly amount</option></select>
+              {o?.mode === "growth" ? <input type="number" step="0.5" value={o.pct} onChange={(e) => setRule(l.id, "growth", Number(e.target.value) || 0)} aria-label="Growth % per month" /> : null}
+              {o?.mode === "fixed" ? <input type="number" step="100" value={o.amount} onChange={(e) => setRule(l.id, "fixed", Number(e.target.value) || 0)} aria-label="Monthly amount" /> : null}
+              {!o ? <span className="fpa-muted">{l.rule}</span> : null}</span> : <span className="fpa-muted">{l.rule}</span>}</td>
+            {l.values.map((v, k) => <td key={k} className="num">{money(v)}</td>)}<td className="num">{money(l.values.reduce((s, v) => s + v, 0))}</td></tr>; })];
+      if (c === "Income") rows.push(sum("revenue", "Total revenue"));
+      if (c === "COGS") rows.push(sum("cogs", "Total cost of goods sold"), sum("grossProfit", "Gross profit"));
+      if (c === "Expenses") rows.push(sum("opex", "Total operating expenses"));
+      return rows;
+    })}
+    {sum("netIncome", "Net income")}
+    <tr><td>Accounts receivable</td><td></td>{f.months.map(x => <td key={x.month} className="num">{money(x.ar)}</td>)}<td></td></tr>
+    <tr><td>Accounts payable</td><td></td>{f.months.map(x => <td key={x.month} className="num">{money(x.ap)}</td>)}<td></td></tr>
+    <tr className="fpa-total"><td>Cash balance</td><td></td>{f.months.map(x => <td key={x.month} className={`num ${x.cash < 0 ? "fpa-bad" : ""}`}>{money(x.cash)}</td>)}<td></td></tr>
+    </tbody></table></div>;
 }
 
 function ItemList({ title, items, firstMonth, onChange, amountLabel }: { title: string; items: { month: string; amount: number; label: string }[]; firstMonth: string;

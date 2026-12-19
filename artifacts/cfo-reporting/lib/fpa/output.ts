@@ -1,6 +1,6 @@
 // FP&A outputs: computed model, Google Sheet tabs, and the client-dashboard payload. Pure.
 import type { Cell, CellFormat, SheetRow, SheetTab } from "../report-packs/layout";
-import { budgetVsActual, CATEGORIES, defaultDrivers, fiscalMonths, forecast, monthLabel, SCENARIOS, totalsFor,
+import { budgetVsActual, CATEGORIES, CATEGORY_LABEL, defaultDrivers, fiscalMonths, forecast, monthLabel, SCENARIOS,
   type BudgetLine, type BvaRow, type Drivers, type Forecast, type ScenarioKey } from "./engine";
 import type { ActualsSnapshot } from "./store";
 
@@ -19,13 +19,18 @@ export function buildModel(fiscalYear: number, fyStartMonth: number, budget: Bud
   const months = fiscalMonths(fiscalYear, fyStartMonth);
   const bva = budgetVsActual(budget, a.current, a.closedMonths);
   // Chronological closed history across both fiscal years, ending at the last closed month.
-  const series = [...a.prior.months.map((m, i) => ({ m, i, src: a.prior })), ...a.current.months.map((m, i) => ({ m, i, src: a.current }))]
+  // Closed months across both fiscal years, in order, with each account's actuals aligned to them.
+  const slots = [...a.prior.months.map((m, i) => ({ m, i, src: a.prior })), ...a.current.months.map((m, i) => ({ m, i, src: a.current }))]
     .filter(x => a.lastClosedMonth !== null && x.m <= a.lastClosedMonth);
-  const history = series.map(x => ({ month: x.m, totals: totalsFor(x.src.accounts, x.i) }));
+  const historyMonths = slots.map(x => x.m);
+  const ids = new Map<string, { id: string; name: string; category: (typeof CATEGORIES)[number] }>();
+  for (const src of [a.prior, a.current]) for (const acc of src.accounts) ids.set(acc.id, { id: acc.id, name: acc.name, category: acc.category });
+  const historyAccounts = [...ids.values()].map(meta => ({ ...meta,
+    values: slots.map(x => x.src.accounts.find(acc => acc.id === meta.id)?.values[x.i] ?? null) }));
   const drivers = Object.fromEntries(SCENARIOS.map(s => [s, scenarios[s] ?? defaultDrivers(s)])) as Record<ScenarioKey, Drivers>;
   const forecasts: Model["forecasts"] = {};
   let forecastNote: string | null = null;
-  if (history.length && a.balances) for (const s of SCENARIOS) forecasts[s] = forecast(history, a.balances, drivers[s]);
+  if (historyMonths.length && a.balances) for (const s of SCENARIOS) forecasts[s] = forecast(historyMonths, historyAccounts, a.balances, drivers[s]);
   else forecastNote = "A forecast needs at least one closed month of QuickBooks actuals and a balance sheet. Refresh actuals after the first month closes.";
   return { fiscalYear, fyLabel: fyLabel(fiscalYear, fyStartMonth), months, closedMonths: a.closedMonths, currency: a.currency, basis: a.basis, bva, forecasts, drivers, forecastNote };
 }
@@ -76,16 +81,25 @@ export function fpaTabs(company: string, m: Model): SheetTab[] {
     ] });
     for (const s of fcs) {
       const f = m.forecasts[s]!;
-      const line = (l: string, k: keyof (typeof f.months)[number], style: SheetRow["style"] = "normal"): SheetRow =>
-        ({ style, cells: [t(l), ...f.months.map(x => n(x[k] as number)), k === "cash" || k === "ar" || k === "ap" ? t("") : n(f.months.reduce((a, x) => a + (x[k] as number), 0))] });
-      tabs.push({ title: `Forecast ${SCENARIO_LABEL[s]}`, freezeRows: 4, widths: [260, ...f.months.map(() => 105), 120], rows: [
-        ...head(company, `${SCENARIO_LABEL[s]} forecast, next 12 months`, `Starts ${monthLabel(f.startMonth)} · built from the last 3 closed months`),
-        { style: "header", cells: [t(""), ...f.months.map(x => t(monthLabel(x.month))), t("12-month total")] },
-        line("Revenue", "revenue"), line("Cost of goods sold", "cogs"), line("Gross profit", "grossProfit", "total"),
-        line("Operating expenses", "opex"), line("Other income (net)", "otherNet"), line("Net income", "netIncome", "total"),
-        { style: "blank", cells: [] },
-        line("Accounts receivable", "ar"), line("Accounts payable", "ap"), line("Cash balance", "cash", "total"),
-      ] });
+      const total = (vals: number[]) => n(Math.round(vals.reduce((x, y) => x + y, 0) * 100) / 100);
+      const rows: SheetRow[] = [...head(company, `${SCENARIO_LABEL[s]} forecast by account, next 12 months`, `Starts ${monthLabel(f.startMonth)} · each account from its own last-3-month run-rate`),
+        { style: "header", cells: [t(""), ...f.months.map(x => t(monthLabel(x.month))), t("12-month total"), t("Basis")] }];
+      const sumRow = (label: string, key: "revenue" | "cogs" | "grossProfit" | "opex" | "otherNet" | "netIncome"): SheetRow =>
+        ({ style: "total", cells: [t(label), ...f.months.map(x => n(x[key])), total(f.months.map(x => x[key])), t("")] });
+      for (const c of CATEGORIES) {
+        const ls = f.lines.filter(l => l.category === c);
+        if (!ls.length) continue;
+        rows.push({ style: "section", cells: [t(CATEGORY_LABEL[c])] });
+        for (const l of ls) rows.push({ style: "normal", cells: [t(`    ${l.name}`), ...l.values.map(v => n(v)), total(l.values), t(l.rule)] });
+        if (c === "Income") rows.push(sumRow("Total revenue", "revenue"));
+        if (c === "COGS") { rows.push(sumRow("Total cost of goods sold", "cogs")); rows.push(sumRow("Gross profit", "grossProfit")); }
+        if (c === "Expenses") rows.push(sumRow("Total operating expenses", "opex"));
+      }
+      rows.push(sumRow("Net income", "netIncome"), { style: "blank", cells: [] },
+        { style: "normal", cells: [t("Accounts receivable"), ...f.months.map(x => n(x.ar))] },
+        { style: "normal", cells: [t("Accounts payable"), ...f.months.map(x => n(x.ap))] },
+        { style: "total", cells: [t("Cash balance"), ...f.months.map(x => n(x.cash))] });
+      tabs.push({ title: `Forecast ${SCENARIO_LABEL[s]}`, freezeRows: 4, widths: [280, ...f.months.map(() => 100), 120, 220], rows });
     }
   }
   return tabs;

@@ -12,6 +12,7 @@ import { createSpreadsheet, GoogleError, replaceSpreadsheet, shareFile } from ".
 import { getGoogleConnection } from "../report-packs/store";
 import { addMonths, CATEGORIES, defaultDrivers, fiscalMonths, monthEnd, parsePnlByMonth, SCENARIOS, seedBudget, type MonthlyByAccount } from "./engine";
 import { buildModel, fpaPayload, fpaTabs, fyLabel, type Model } from "./output";
+import { budgetTemplate, BudgetImportError, parseBudgetWorkbook } from "./excel";
 import { activeClientEmails, createPlan, getPlan, getPublication, listPlanYears, publishPlan, unpublishPlan, updatePlan, type ActualsSnapshot, type Plan } from "./store";
 
 export type FpaView = {
@@ -79,6 +80,10 @@ const drivers = z.object({
   hires: z.array(z.object({ month, monthlyCost: money, label: z.string().max(100) }).strict()).max(50),
   cashItems: z.array(z.object({ month, amount: money, label: z.string().max(100) }).strict()).max(50),
   dsoDays: z.number().finite().min(0).max(365).nullable(), dpoDays: z.number().finite().min(0).max(365).nullable(),
+  accountOverrides: z.record(z.string().min(1).max(200), z.discriminatedUnion("mode", [
+    z.object({ mode: z.literal("growth"), pct: z.number().finite().min(-50).max(100) }).strict(),
+    z.object({ mode: z.literal("fixed"), amount: money }).strict(),
+  ])).optional(),
 }).strict();
 const year = z.number().int().min(2000).max(2100);
 const action = z.discriminatedUnion("action", [
@@ -153,3 +158,40 @@ export async function fpaAction(tenant: Tenant, companyId: string, raw: unknown)
   }
 }
 export { addMonths };
+
+// ---- Excel budget template / import ----
+
+function budgetUniverse(plan: Plan) {
+  // Every account the budget could reference: current budget lines plus accounts with actuals in either year.
+  const map = new Map<string, { id: string; name: string; category: (typeof CATEGORIES)[number] }>();
+  for (const b of plan.budget) map.set(b.id, { id: b.id, name: b.name, category: b.category });
+  for (const src of [plan.actuals?.prior, plan.actuals?.current]) for (const a of src?.accounts ?? []) if (!map.has(a.id)) map.set(a.id, { id: a.id, name: a.name, category: a.category });
+  return [...map.values()];
+}
+export async function budgetTemplateFile(tenant: Tenant, companyId: string, fiscalYear: number) {
+  const company = await requireCompany(tenant, companyId);
+  const plan = await getPlan(tenant.organizationId, companyId, fiscalYear);
+  if (!plan) throw new AccountingError(409, "plan_missing", "Create the plan for this fiscal year first.");
+  const months = fiscalMonths(plan.fiscalYear, plan.fyStartMonth);
+  const lines = budgetUniverse(plan).map(u => plan.budget.find(b => b.id === u.id) ?? { ...u, amounts: Array(12).fill(0) as number[] });
+  const name = fyLabel(plan.fiscalYear, plan.fyStartMonth);
+  return { buffer: await budgetTemplate(company.name, name, months, lines), filename: `${company.name} - Budget template - ${name}.xlsx`.replace(/[^A-Za-z0-9 ._-]/g, "") };
+}
+export async function importBudgetFile(tenant: Tenant, companyId: string, fiscalYear: number, file: ArrayBuffer): Promise<FpaView & { message: string }> {
+  requireConnectionManager(tenant);
+  await requireCompany(tenant, companyId);
+  const plan = await getPlan(tenant.organizationId, companyId, fiscalYear);
+  if (!plan) throw new AccountingError(409, "plan_missing", "Create the plan for this fiscal year first.");
+  try {
+    const { lines, skipped } = await parseBudgetWorkbook(file, fiscalMonths(plan.fiscalYear, plan.fyStartMonth), budgetUniverse(plan));
+    await updatePlan(plan.id, tenant.organizationId, { budget: lines });
+    const total = (c: string) => lines.filter(l => l.category === c).reduce((s, l) => s + l.amounts.reduce((a, b) => a + b, 0), 0);
+    const fmt = (v: number) => new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(v);
+    return { ...(await getFpaView(tenant, companyId, plan.fiscalYear)),
+      message: `Imported ${lines.length} budget line${lines.length === 1 ? "" : "s"} (revenue ${fmt(total("Income"))}, operating expenses ${fmt(total("Expenses"))}).` +
+        (skipped.length ? ` Skipped ${skipped.length}: ${skipped.slice(0, 5).join("; ")}${skipped.length > 5 ? "; …" : ""}.` : "") };
+  } catch (e) {
+    if (e instanceof BudgetImportError) throw new AccountingError(422, "budget_import", e.message);
+    throw e;
+  }
+}

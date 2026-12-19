@@ -37,3 +37,11 @@
 .mc-chart svg { width: 100%; height: auto; display: block; }
 .mc-tip { display: flex; flex-wrap: wrap; gap: 12px; min-height: 20px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .mc-idle { color: #9aa39c; }
+.fpa-cat td { font-weight: 700; background: #eef2ef; text-transform: none; }
+.fpa-rule { min-width: 230px; }
+.fpa-rulebox { display: flex; gap: 6px; align-items: center; }
+.fpa-rulebox select, .fpa-rulebox input { padding: 3px 6px; border: 1px solid #c9d0d9; border-radius: 4px; font: inherit; font-size: .78rem; }
+.fpa-rulebox input { width: 90px; }
+.fpa-excel { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 6px 0 4px; }
+.fpa-excel .is-disabled { opacity: .6; pointer-events: none; }
+.fpa-excel label { cursor: pointer; }
