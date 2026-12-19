@@ -1,0 +1,153 @@
+# CFO Reporting
+
+A Company-centered CFO workspace with provider-neutral integration identities, a secure QuickBooks Online sandbox connection, Chart of Accounts sync, statement-aware mappings, and source-reconciled Management P&L actuals.
+
+## Run & Operate
+
+- `pnpm --filter @workspace/cfo-reporting run dev` — run the Next.js dashboard
+- `pnpm --filter @workspace/cfo-reporting run typecheck` — typecheck the dashboard
+- `pnpm --filter @workspace/cfo-reporting run build` — build the Next.js server application
+- `pnpm --filter @workspace/cfo-reporting run start` — run the production server
+
+## Application navigation
+
+Signed-in visitors enter `/workspaces`, with clickable Accounting, Reporting, and Analytics cards. Each workspace has an overview at `/workspaces/[workspace]` and a contextual forest-green sidebar. Accounting links to Companies and Chart of Accounts; Reporting links to Management P&L and Reporting Setup / Account Mapping. Analytics, Balance Sheet reports, Cash Flow, Budget and Variance, KPIs, trends, forecasting, and scenario analysis are labeled Coming Soon, without nonfunctional feature links or new calculations. The brand and Switch workspace links return to the main workspace landing.
+
+The selected Company is retained in browser storage scoped to both user and firm, and validated against the server-supplied authorized company list. Company URLs take precedence over stored selection; invalid/foreign URLs are not redirected to a different company. Selection is navigation metadata, never an authorization source. Switching companies retains the current feature and its valid report month or statement query. All existing URLs, including `/dashboard`, remain available. Company details retain existing QBO connection and OWNER/ADMIN sync controls.
+
+`/accounts` and `/reporting` are Company pickers. Company-specific `/companies/[companyId]/accounts` and `/companies/[companyId]/reporting` reuse the same accounting/mapping UI and services; there is no separate synchronization or mapping engine.
+
+Reporting overview also has a separate one/multiple/all-Company report launcher. Its URL selection is filtered against the firm-authorized Company list; invalid IDs never authorize access. It opens individual Company reports only, does not change the sidebar Company or mapping targets, and performs no consolidation. Companies exposes the existing account sync and View Reports actions, with last successful account sync shown separately from financial/transaction sync. See `docs/multi-company-phase-1.md` for architecture, validation, second-sandbox instructions, and limitations.
+
+Workspace changes do not update the published release automatically. Republish after validation. For a legacy published prototype without a production database, provision the persistent database through publishing and sign in/reconnect QuickBooks as needed; never assume an old prototype session migrated. Verify the live signed-in path Dashboard → Companies → Company → Chart of Accounts → Sync → Account Mapping after publishing, not only the development preview. Production data checks remain read-only.
+
+## Stack
+
+- pnpm workspaces, Node.js 24, TypeScript
+- Web app: Next.js App Router with React
+- Build output: Next.js server build with App Router API routes
+
+## Where things live
+
+- `artifacts/cfo-reporting/app/` — Next.js pages, layout, and global styles
+- `artifacts/cfo-reporting/next.config.ts` — Next.js server and path configuration
+- `artifacts/cfo-reporting/app/api/qbo/` — server-side QuickBooks OAuth and status routes
+- `artifacts/cfo-reporting/lib/qbo/` — OAuth client and connection-store boundary
+- `artifacts/cfo-reporting/package.json` — app commands and dependencies
+
+## Architecture decisions
+
+- OAuth credentials are read only by server routes. The client secret and tokens must never be returned to or logged by browser code.
+- QuickBooks OAuth uses Intuit's authorization-code flow, validates state, and calls the sandbox API for company information.
+- Clerk verifies server sessions; PostgreSQL owns users, organizations, and OWNER/ADMIN/MEMBER memberships. Empty-database bootstrap is disabled unless the server-only `CFO_FIRST_OWNER_CLERK_USER_ID` explicitly designates the authenticated Clerk user. Existing firms never auto-enroll later accounts. No invitation or role-management UI is included.
+- All company access derives from the server session's membership. Owners/admins manage QBO connections; members can view safe connection details.
+- Company is the central business entity. Companies own multiple Integration instances with provider types QUICKBOOKS_ONLINE, SHOPIFY, AMAZON_SP_API, STRIPE, and OTHER; multiple instances of the same provider are permitted. Only QBO is connected today.
+- QBOConnection is a required, company/provider-scoped specialization of Integration. Preserve the current one-QBO-accounting-ledger-per-company policy, realm uniqueness, Company-bound token encryption, and reconnect/refresh lock order.
+- QBO connections persist in PostgreSQL. Access/refresh tokens use application-layer AES-256-GCM encryption with company-bound associated data. Realm IDs and encrypted or plaintext tokens are never included in browser responses.
+- OAuth state is single-use, expires after ten minutes, and is bound to the authenticated user, firm, and optional target company. Connect requests use same-origin POST forms.
+- Expiring tokens refresh server-side when the Companies page/status route loads. Database locks cover provider calls and atomic token rotation, including concurrent reconnects. Provider outages preserve saved credentials and show a warning; expired/revoked refresh tokens require reconnection.
+- Development schema changes use the database package's push command; managed production schema changes are applied by Replit's Publish flow, not application startup.
+- Chart of Accounts synchronization, editable management-reporting hierarchy, and Company-specific account mappings are implemented. Transaction synchronization, journal posting, other-provider integrations, budgets, financial statements, and Management P&L calculations remain out of scope; do not add fictional financial figures.
+- Future ingestion, AccountingRule and reconciliation designs are in `docs/data-architecture.md`. Do not create unused commerce/rule tables or implement Shopify/Amazon/Stripe, journal posting or financial reports until explicitly requested.
+
+## Product
+
+The public homepage explains the app and offers sign-in/sign-up. The protected Companies page shows company names, connection status/date, and last successful financial sync (not yet implemented). Each Company links to its Chart of Accounts, with search/type/mapping filters, account hierarchy/status, sync tracking, individual/bulk mapping/unmapping, and editable shared Management P&L sections/detail lines. OWNER/ADMIN can sync and edit; MEMBER reads only. The initial firm has disconnected Brava, PSI, and Client C records. Financial transaction synchronization and reports are intentionally not implemented.
+
+## Accounting sync and reporting boundaries
+
+- Sync queries the sandbox Account API with minor version 75, includes `Active IN (true, false)`, and uses `ORDERBY Id STARTPOSITION … MAXRESULTS 1000` until a short/empty page. There is no scheduled or incremental sync yet; persistent source IDs, SyncTokens, timestamps, and stable UUID upserts are the incremental foundation.
+- All provider pages and hierarchy are validated before applying an atomic snapshot. Provider paging is not a point-in-time snapshot: source edits during pagination can still require another sync. Duplicate IDs/cycles, malformed responses, partial failures, limits, and rate limits fail without replacing existing accounts/mappings.
+- Per-Company advisory sync locks reject overlapping syncs. Token refresh/reconnect still use existing realm/row locks; a rejected access token permits one forced refresh and one API retry.
+- Inactive accounts retain their source `active` flag. Absent accounts retain their last source data and mappings, with `sourcePresent=false` and `missingSince`; source-change events preserve snapshots. No accounting accounts are hard-deleted by sync. Deactivation counts cover newly inactive and newly missing active records.
+- Optional provider balances are lexical JSON decimals stored as PostgreSQL `numeric(24,8)`; out-of-range values fail rather than round. Node.js 24 JSON reviver source context avoids a floating-point conversion. No source balances or calculated totals are presented as Management P&L results.
+- Default Management P&L definitions are reusable within the organization; edits are shared, while each Company's mappings remain separate. Only DETAIL lines receive accounts; SUBTOTAL/CALCULATED lines cannot accept account mappings. The separate financial service calculates supported P&L lines without editing these definitions. Parent links must remain in the same template/section and be acyclic. There is no name-based mapping or suggestion engine.
+- Safe API responses never include realm IDs, OAuth credentials, raw upstream errors, database errors, or stacks. All writes recheck OWNER/ADMIN and Company ownership; JSON write endpoints additionally check request origin.
+- Development schema updates use `pnpm --filter @workspace/db run push`.
+
+Reporting templates carry `PROFIT_AND_LOSS` or `BALANCE_SHEET`. Each Company has a separate assignment per statement type. P&L uses the original assignment and mapping tables; Balance Sheet uses additive separate tables with equivalent Company/organization, Template/organization, account/Company, and line/template foreign keys. The default Management P&L is expanded in place once, preserving existing line IDs, mappings, custom names, and account records. A separate editable Balance Sheet hierarchy is available; Balance Sheet actuals/calculations remain out of scope.
+
+Statement type is stored only on `report_templates` and checked against the selected storage table by the reporting service. Preserve the production `company_report_templates` Company-only primary key, existing Company + Template unique constraint, and the original `account_mappings` Company + account primary key and foreign keys. Each statement's assignment table enforces one row per Company. The organization advisory lock serializes provisioning/edits; custom assignments are retained and wrong-statement assignments fail without mutation. No existing assignments or mappings need copying or moving.
+
+Migration safety: the user does not accept avoidable removal/replacement of existing production primary keys, even temporarily during a failed migration. Prefer additive changes and preserve existing constraints throughout. Never add production migration scripts, startup/build DDL, or bypass normal Publish validation. Before recommending Publish, test the proposed SQL in generated order on an isolated exact production-schema/data clone, including interrupted/rollback behavior; synthetic accounts alone are not that proof.
+
+The mapping screen defaults to accounts relevant to its selected statement and offers P&L Accounts, Balance Sheet Accounts, and All Accounts. Its Unmapped count/filter only applies to eligible accounts for that statement. New mappings are validated server-side for statement applicability, and subtotal/calculated lines cannot accept mappings. No accounts are assigned automatically.
+
+Statement-reporting regressions (development only):
+```sh
+artifacts/api-server/node_modules/.bin/esbuild artifacts/cfo-reporting/lib/accounting/statement-reporting.test.ts --bundle --platform=node --format=cjs --conditions=react-server --outfile=artifacts/cfo-reporting/.local/statement-reporting-test.cjs
+node --conditions=react-server artifacts/cfo-reporting/.local/statement-reporting-test.cjs
+```
+
+Reporting Publish-diff regression (schema generation only; never applies production DDL):
+```sh
+node lib/db/reporting-migration.test.cjs
+```
+
+`lib/db/reporting-rehearsal.test.cjs` builds a development-only transactional clone rehearsal from read-only production catalogs. Supply a consistent production-data snapshot as opaque text in isolated test-owned staging, bound in small chunks; never parse its numeric values through JavaScript or write private data to files. The rehearsal checks full original-row fingerprints, original constraint/index OIDs and definitions after each statement, valid constraints/primary keys, and injected rollback at every migration prefix. The clone is rolled back; always dispose staging in `finally`. This is a test, not a deployment migration.
+
+Development accounting regression (synthetic fixtures, mocked QBO responses, cleanup):
+
+```sh
+artifacts/api-server/node_modules/.bin/esbuild artifacts/cfo-reporting/lib/accounting/accounting.test.ts --bundle --platform=node --format=cjs --conditions=react-server --outfile=artifacts/cfo-reporting/.local/accounting-test.cjs
+node --conditions=react-server artifacts/cfo-reporting/.local/accounting-test.cjs
+```
+
+## Financial actuals — Phase 1
+
+The user considers QBO account synchronization and statement-aware mapping production-tested. Do not change that engine, OAuth architecture, mappings, isolation rules, or production data when adding financial actuals.
+
+`/management-pl` is a Company picker; `/companies/[companyId]/management-pl?month=YYYY-MM` displays saved current-month, prior-month, prior-year-same-month, and fiscal-YTD actuals. OWNER/ADMIN can explicitly refresh; MEMBER can only read saved reports. Opening either reporting page makes no QBO calls. The default is the last completed UTC month. No snapshot means “Not fetched”, never an implied zero.
+
+Architecture decision: append-only, structured source snapshots, not on-demand page fetching or normalized account-period balances. **Why:** reports stay auditable and readable without provider calls; failed or incomplete refreshes cannot replace usable financial data. Each snapshot retains all four reports' exact account-ID amounts, native source totals, dates, basis, currency, and source-generated times. Classification uses current mappings, not frozen mapping copies. A different reconnected realm cannot reuse a previous realm's snapshots. Future transaction drill-down will require separate transaction ingestion; these report snapshots are not transactions.
+
+Only server-side GETs to the QBO sandbox Preferences and ProfitAndLoss endpoints retrieve data, using existing encrypted credentials/token locks. Account-ID matching is Company + Integration scoped. Missing/unreliable IDs or unsupported report shapes stop refresh and preserve old snapshots; do not introduce name matching without stopping and documenting the limitation first.
+
+The diagnostic table precedes management presentation. Mapped DETAIL P&L accounts alone contribute to management calculations. Unmapped, unsynchronized, and incompatible legacy mappings stay visible and contribute to independent reconciliation. Parent-account own activity is native parent summary minus descendants, avoiding double counting. Exact eight-decimal integer arithmetic is used; percentage division is explicitly rounded to two decimals. Reconciliation compares each period's all-source signed account total with that same period's native Net Income; only exactly zero is Reconciled.
+
+Keep transaction sync/drill-down, budgets, Balance Sheet actuals, cash flow, forecasts, scheduled refresh, journals, and Shopify/Amazon/Stripe out of this milestone. Never write QBO data or publish automatically.
+
+See `docs/financial-actuals-phase-1.md` for endpoints, architecture alternatives, source/parser limits, calculation semantics, tests, and the additive migration proposal. No production DDL or financial refresh has been performed by implementation tests.
+
+Financial regression and schema-only migration inspection:
+```sh
+artifacts/api-server/node_modules/.bin/esbuild artifacts/cfo-reporting/lib/financial/financial.test.ts --bundle --platform=node --format=cjs --conditions=react-server --outfile=artifacts/cfo-reporting/.local/financial-test.cjs
+node --conditions=react-server artifacts/cfo-reporting/.local/financial-test.cjs
+node lib/db/financial-migration.test.cjs
+```
+
+## Runtime configuration
+
+The app must run as a Node.js Next.js server in production; static export cannot serve the OAuth callback or status routes. Configure `QBO_CLIENT_ID`, `QBO_CLIENT_SECRET`, and `QBO_REDIRECT_URI` in the environment, with the redirect URI registered at Intuit matching `/api/qbo/callback`.
+
+The development `dev` command requires a development-only `QBO_DEV_REDIRECT_URI` and supplies it as `QBO_REDIRECT_URI` only to the Next.js development process. Register that exact preview callback in the Intuit app's Development settings before sandbox authorization. **Why:** a shared published-app callback would return development authorization to the published app instead of the development database. Do not change the shared callback, production settings, credentials, or OAuth implementation to connect the development sandbox. The production `build` and `start` commands do not use this override.
+
+`QBO_TOKEN_ENCRYPTION_KEY` must be a securely generated 64-character hexadecimal secret (32 bytes). Connections fail closed until it is configured. Keep the key stable and backed up securely; replacing it without re-encrypting existing records makes their tokens unreadable. Prior in-memory connections are not migrated and must be authorized again.
+
+Managed Clerk provisions its own keys. Next uses server-side `CLERK_PUBLISHABLE_KEY` and managed `CLERK_PROXY_URL`; the production Frontend API proxy remains on the shared Express server at `/api/__clerk`, mounted before body parsing.
+
+## QBO regression checks
+
+Run only against development, never production. The test uses random synthetic database fixtures, a process-local encryption key, and a mocked Intuit endpoint; it removes its fixtures afterward:
+
+```sh
+artifacts/api-server/node_modules/.bin/esbuild artifacts/cfo-reporting/lib/qbo/persistence.test.ts --bundle --platform=node --format=cjs --conditions=react-server --outfile=artifacts/cfo-reporting/.local/persistence-test.cjs
+node --conditions=react-server artifacts/cfo-reporting/.local/persistence-test.cjs
+```
+
+To verify against the already configured private key without displaying or replacing it, prefix the test command with `CFO_TEST_USE_CONFIGURED_KEY=1`. Provider responses still use mocks and all database fixtures remain synthetic.
+
+Company/integration isolation and database-constraint regression:
+
+```sh
+artifacts/api-server/node_modules/.bin/esbuild artifacts/cfo-reporting/lib/integration-isolation.test.ts --bundle --platform=node --format=cjs --conditions=react-server --outfile=artifacts/cfo-reporting/.local/integration-isolation-test.cjs
+node --conditions=react-server artifacts/cfo-reporting/.local/integration-isolation-test.cjs
+```
+
+The legacy backfill test is specific to the nullable additive migration stage,
+before enforcing `integration_id NOT NULL`; do not run it on the final schema.
+No development test or backfill script runs in production or at startup.
+
+## Pointers
+
+- See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details

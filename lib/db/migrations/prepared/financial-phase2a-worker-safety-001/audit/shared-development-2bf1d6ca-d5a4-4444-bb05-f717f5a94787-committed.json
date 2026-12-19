@@ -1,0 +1,38 @@
+{
+  "audit_format": 1,
+  "version": "financial-phase2a-worker-safety-001",
+  "sha256": "1a070cb0f7b16724fc44deb43574aafcbf754b0a40ce7c9344fcce2647430152",
+  "target": "shared-development",
+  "attempt_id": "2bf1d6ca-d5a4-4444-bb05-f717f5a94787",
+  "role": "financial_migrator",
+  "external_recovery": {
+    "encrypted_package_and_checksum_external": true,
+    "original_session_secret_independent": true,
+    "confirmation_source": "user"
+  },
+  "approvals": {
+    "shared_development_migration": true,
+    "restricted_role_creation_and_rehearsed_grants": true,
+    "production": false,
+    "workers": false,
+    "schedules": false,
+    "live_qbo": false,
+    "deployment": false
+  },
+  "recorded_at": "2026-10-31T02:15:38.554Z",
+  "execution_timestamp": "2026-10-31T02:15:00.503Z",
+  "outcome": "COMMITTED_VERIFICATION_PENDING",
+  "migration_execution_attempts": 1,
+  "commit_acknowledged": true,
+  "execution_envelope_sha256": "85d45ca81acede29ab441b3a535121962a02d0596b9a1423e5e15f66d3a123ba",
+  "execution_control": "Outer fail-closed transaction validates destination/state, acquires transaction advisory lock, SET LOCAL ROLE financial_migrator, then executes the approved file bytes unchanged. Its BEGIN is nested (expected PostgreSQL warning); its COMMIT closes the sole actual transaction. Receipt SELECT follows commit.",
+  "preflight_legacy_state_matches_backup": true,
+  "full_role_verification_passed": true,
+  "commit_acknowledged_at": "2026-10-31T02:15:38.554Z",
+  "execution_receipt": {
+    "marker": "FINANCIAL_MIGRATION_COMMIT_ACK",
+    "financial_tables": 4,
+    "owned_by_restricted_role": true
+  },
+  "automatic_retry_forbidden": true
+}

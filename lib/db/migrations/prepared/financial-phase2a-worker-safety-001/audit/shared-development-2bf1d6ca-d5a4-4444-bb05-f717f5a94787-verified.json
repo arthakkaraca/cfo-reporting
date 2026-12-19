@@ -1,0 +1,125 @@
+{
+  "audit_format": 1,
+  "version": "financial-phase2a-worker-safety-001",
+  "sha256": "1a070cb0f7b16724fc44deb43574aafcbf754b0a40ce7c9344fcce2647430152",
+  "target": "shared-development",
+  "attempt_id": "2bf1d6ca-d5a4-4444-bb05-f717f5a94787",
+  "role": "financial_migrator",
+  "external_recovery": {
+    "encrypted_package_and_checksum_external": true,
+    "original_session_secret_independent": true,
+    "confirmation_source": "user"
+  },
+  "approvals": {
+    "shared_development_migration": true,
+    "restricted_role_creation_and_rehearsed_grants": true,
+    "production": false,
+    "workers": false,
+    "schedules": false,
+    "live_qbo": false,
+    "deployment": false
+  },
+  "recorded_at": "2026-10-31T02:16:58.256Z",
+  "execution_timestamp": "2026-10-31T02:15:00.503Z",
+  "outcome": "VERIFIED_SHARED_DEVELOPMENT",
+  "migration_execution_attempts": 1,
+  "commit_acknowledged": true,
+  "execution_envelope_sha256": "85d45ca81acede29ab441b3a535121962a02d0596b9a1423e5e15f66d3a123ba",
+  "execution_control": "Outer fail-closed transaction validates destination/state, acquires transaction advisory lock, SET LOCAL ROLE financial_migrator, then executes the approved file bytes unchanged. Its BEGIN is nested (expected PostgreSQL warning); its COMMIT closes the sole actual transaction. Receipt SELECT follows commit.",
+  "preflight_legacy_state_matches_backup": true,
+  "full_role_verification_passed": true,
+  "completed_at": "2026-10-31T02:16:58.256Z",
+  "commit_acknowledged_at": "2026-10-31T02:15:38.554Z",
+  "role_provisioning_commit_acknowledged": true,
+  "checks": [
+    {
+      "name": "Development destination fingerprint unchanged",
+      "status": "PASS"
+    },
+    {
+      "name": "All 18 legacy table row fingerprints and column/key/index identities preserved",
+      "status": "PASS"
+    },
+    {
+      "name": "Exactly four approved financial tables owned by restricted role",
+      "status": "PASS"
+    },
+    {
+      "name": "Both exact-numeric domains installed under restricted ownership",
+      "status": "PASS"
+    },
+    {
+      "name": "Every named approved constraint is installed and all financial constraints validated",
+      "status": "PASS"
+    },
+    {
+      "name": "All thirteen explicit indexes installed; all 24 financial indexes valid and ready",
+      "status": "PASS"
+    },
+    {
+      "name": "All seven trigger function bodies match approved SQL SHA-256 hashes",
+      "status": "PASS"
+    },
+    {
+      "name": "All eight approved user triggers installed and enabled",
+      "status": "PASS"
+    },
+    {
+      "name": "Six-column snapshot-to-line FK preserves ordered tenant/company/source/count identity",
+      "status": "PASS"
+    },
+    {
+      "name": "Line ordinal uniqueness remains immediate",
+      "status": "PASS"
+    },
+    {
+      "name": "Generated exact-numeric line difference is stored",
+      "status": "PASS",
+      "note": "PostgreSQL renders numeric-domain operands with explicit ::numeric base-type casts; verifier normalization corrected. No database or migration SQL change."
+    },
+    {
+      "name": "Snapshot transaction identity remains xid8",
+      "status": "PASS"
+    },
+    {
+      "name": "No jobs, schedules, statements or lines inserted; no schedule enabled",
+      "status": "PASS"
+    },
+    {
+      "name": "Company and organization records intact",
+      "status": "PASS"
+    }
+  ],
+  "companies_preserved": 3,
+  "organizations_preserved": 1,
+  "legacy_tables_preserved": 18,
+  "installed": {
+    "tables": 4,
+    "domains": 2,
+    "explicit_indexes": 13,
+    "total_financial_indexes": 24,
+    "constraints": 85,
+    "functions": 7,
+    "triggers": 8
+  },
+  "financial_row_counts": {
+    "financial_sync_jobs": 0,
+    "financial_sync_schedules": 0,
+    "financial_statement_lines": 0,
+    "financial_statement_snapshots": 0
+  },
+  "schedules_enabled": 0,
+  "production_accessed": false,
+  "schema_push_run": false,
+  "live_qbo_calls": 0,
+  "workers_activated": false,
+  "deployed": false,
+  "started_record": "lib/db/migrations/prepared/financial-phase2a-worker-safety-001/audit/shared-development-2bf1d6ca-d5a4-4444-bb05-f717f5a94787-started.json",
+  "execution_receipt": {
+    "marker": "FINANCIAL_MIGRATION_COMMIT_ACK",
+    "financial_tables": 4,
+    "owned_by_restricted_role": true
+  },
+  "automatic_retry_forbidden": true,
+  "verification_note": "An initial textual catalog check rejected PostgreSQL-added ::numeric base-type casts in the generated difference expression. Corrected verifier normalization against the already-captured catalog; no SQL changes and no migration repeat. The earlier verification-failed audit remains as historical evidence."
+}

@@ -1,0 +1,17 @@
+{
+  "target": "isolated-disposable-postgresql",
+  "execution_timestamp": "2026-10-31T01:56:24.453Z",
+  "completed_at": "2026-10-31T01:56:24.842Z",
+  "outcome": "VERIFIED_ISOLATED",
+  "commit_acknowledged": true,
+  "started_audit": "lib/db/migrations/prepared/financial-phase2a-worker-safety-001/audit/isolated-56ff5a36-253f-462a-996d-c2b51bae6f6b.json",
+  "backup_id": "2026-10-31T01-55-09-674Z-1c91ce51-1011-43bf-9db7-fa8329ca501e",
+  "role": "financial_migrator",
+  "cleanup": true,
+  "existing_company_rows": 3,
+  "existing_organization_rows": 1,
+  "audit_format": 1,
+  "version": "financial-phase2a-worker-safety-001",
+  "sha256": "1a070cb0f7b16724fc44deb43574aafcbf754b0a40ce7c9344fcce2647430152",
+  "recorded_at": "2026-10-31T01:56:24.847Z"
+}

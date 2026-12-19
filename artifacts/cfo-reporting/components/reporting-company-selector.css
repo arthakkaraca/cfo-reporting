@@ -1,0 +1,20 @@
+.rcs-panel { margin-top: 32px; padding: 24px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.rcs-skeleton { min-height: 180px; opacity: .6; }
+.rcs-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: baseline; }
+.rcs-head h2 { font: 400 24px var(--display); color: var(--forest-deep); margin: 0; }
+.rcs-count { font: 500 11px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--copper); }
+.rcs-copy { color: var(--muted); font-size: 13px; line-height: 1.6; margin: 8px 0 16px; max-width: 64ch; }
+.rcs-modes { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 16px; }
+.rcs-modes button { border: 0; background: transparent; padding: 8px 14px; border-radius: 6px; font: 600 12px var(--sans); color: var(--muted); cursor: pointer; }
+.rcs-modes button[aria-pressed="true"] { background: var(--forest); color: #fffdf6; }
+.rcs-modes button:focus-visible, .rcs-list input:focus-visible, .rcs-select:focus-visible { outline: 2px solid var(--copper); outline-offset: 2px; }
+.rcs-select { min-height: 38px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; font: 13px var(--sans); min-width: min(100%, 280px); }
+.rcs-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); }
+.rcs-list label { display: flex; gap: 10px; align-items: center; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 13.5px; cursor: pointer; }
+.rcs-list input { accent-color: var(--forest); }
+.rcs-reports { list-style: none; padding: 0; margin: 20px 0 0; display: grid; gap: 8px; }
+.rcs-reports li { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; padding: 12px 14px; border: 1px dashed var(--line); border-radius: 8px; }
+.rcs-reports strong { color: var(--ink); font-size: 14px; }
+.rcs-links { display: flex; flex-wrap: wrap; gap: 14px; }
+.rcs-links a { font-size: 13px; font-weight: 600; color: var(--forest); }
+.rcs-empty { margin-top: 16px; color: var(--muted); font-size: 13px; }

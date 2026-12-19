@@ -1,0 +1,32 @@
+modules = ["nodejs-24", "python-base-3.13", "postgresql-16"]
+
+[deployment]
+router = "application"
+deploymentTarget = "autoscale"
+
+[deployment.postBuild]
+args = ["pnpm", "store", "prune"]
+env = { "CI" = "true" }
+
+[workflows]
+runButton = "Project"
+
+[agent]
+stack = "PNPM_WORKSPACE"
+expertMode = true
+
+[postMerge]
+path = "scripts/post-merge.sh"
+timeoutMs = 20000
+
+[nix]
+channel = "stable-25_05"
+
+[userenv]
+
+[userenv.shared]
+QBO_CLIENT_ID = "ABHaPlwpIKaqQyaWYslmltnWKrIGXcXnQCm3vvl2gl9h1coYDt"
+QBO_REDIRECT_URI = "https://cfo-reporting--arthakkaraca.replit.app/api/qbo/callback"
+
+[userenv.development]
+QBO_DEV_REDIRECT_URI = "https://3e762ed7-d342-46a0-9cc4-889cfe6ee2d7-00-caw7og198coe.reed.replit.dev/api/qbo/callback"

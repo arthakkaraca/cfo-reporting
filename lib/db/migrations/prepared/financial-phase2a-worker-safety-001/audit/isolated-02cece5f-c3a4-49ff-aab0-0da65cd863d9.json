@@ -1,0 +1,18 @@
+{
+  "audit_format": 1,
+  "version": "financial-phase2a-worker-safety-001",
+  "sha256": "1a070cb0f7b16724fc44deb43574aafcbf754b0a40ce7c9344fcce2647430152",
+  "recorded_at": "2026-10-31T01:42:07.873Z",
+  "target": "isolated-disposable-postgresql",
+  "execution_timestamp": "2026-10-31T01:42:03.367Z",
+  "completed_at": "2026-10-31T01:42:03.438Z",
+  "commit_acknowledged": true,
+  "outcome": "VERIFICATION_FAILED",
+  "verification_groups": 32,
+  "passed": 29,
+  "failed": 3,
+  "interruption_prefixes": 0,
+  "cleanup": true,
+  "shared_database_connections": 0,
+  "live_qbo_calls": 0
+}

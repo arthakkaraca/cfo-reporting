@@ -1,0 +1,11 @@
+{
+  "audit_format": 1,
+  "version": "financial-phase2a-worker-safety-001",
+  "sha256": "1a070cb0f7b16724fc44deb43574aafcbf754b0a40ce7c9344fcce2647430152",
+  "recorded_at": "2026-10-31T01:42:43.704Z",
+  "target": "isolated-disposable-postgresql",
+  "execution_timestamp": "2026-10-31T01:42:43.698Z",
+  "completed_at": null,
+  "commit_acknowledged": false,
+  "outcome": "STARTED"
+}

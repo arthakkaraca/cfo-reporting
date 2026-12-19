@@ -1,0 +1,19 @@
+{
+  "audit_format": 1,
+  "version": "financial-phase2a-worker-safety-001",
+  "sha256": "1a070cb0f7b16724fc44deb43574aafcbf754b0a40ce7c9344fcce2647430152",
+  "recorded_at": "2026-10-31T01:42:44.227Z",
+  "target": "isolated-disposable-postgresql",
+  "started_audit": "lib/db/migrations/prepared/financial-phase2a-worker-safety-001/audit/isolated-6e016e50-8abe-4f87-baf5-577fd5dbf052.json",
+  "execution_timestamp": "2026-10-31T01:42:43.698Z",
+  "completed_at": "2026-10-31T01:42:43.835Z",
+  "commit_acknowledged": true,
+  "outcome": "VERIFIED_ISOLATED",
+  "verification_groups": 3,
+  "passed": 3,
+  "failed": 0,
+  "interruption_prefixes": 37,
+  "cleanup": true,
+  "shared_database_connections": 0,
+  "live_qbo_calls": 0
+}

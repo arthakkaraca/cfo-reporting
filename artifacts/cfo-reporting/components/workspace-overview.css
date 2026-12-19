@@ -1,0 +1,25 @@
+.wo-page { max-width: 1040px; margin: 0 auto; padding: clamp(28px,5vw,64px) clamp(16px,3vw,42px); }
+.wo-eyebrow { font: 500 11px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--copper); margin: 0 0 14px; }
+.wo-title { font: 400 clamp(30px,4.5vw,48px)/1.1 var(--display); color: var(--forest-deep); margin: 0 0 14px; }
+.wo-lede { color: var(--muted); font-size: 15px; line-height: 1.7; max-width: 60ch; margin: 0 0 36px; }
+.wo-lede strong { color: var(--ink); }
+.wo-grid { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit,minmax(min(100%,300px),1fr)); }
+.wo-grid-3 { grid-template-columns: repeat(auto-fit,minmax(min(100%,240px),1fr)); }
+.wo-card { display: flex; flex-direction: column; gap: 10px; padding: 28px 26px; min-height: 220px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); text-decoration: none; transition: transform .18s, border-color .18s, background .18s; }
+.wo-card:hover { transform: translateY(-3px); border-color: var(--forest); background: #fff; }
+.wo-card:focus-visible, .workspace-shell a:focus-visible, .workspace-shell select:focus-visible { outline: 2px solid var(--copper); outline-offset: 2px; }
+.wo-card h2 { font: 400 24px var(--display); margin: 0; color: var(--forest-deep); }
+.wo-card p { color: var(--muted); font-size: 13.5px; line-height: 1.7; margin: 0; flex: 1; }
+.wo-num { font: 500 12px var(--mono); color: var(--copper); }
+.wo-open { font-size: 13px; font-weight: 600; color: var(--forest); }
+.wo-sub { font: 500 11px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin: 40px 0 12px; }
+.wo-soon { list-style: none; padding: 0; margin: 24px 0 0; display: grid; gap: 8px; max-width: 520px; }
+.wo-sub + .wo-soon { margin-top: 0; }
+.wo-soon li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); font-size: 14px; }
+.wo-soon em, .wo-badge { font: 500 10px var(--mono); letter-spacing: .1em; text-transform: uppercase; font-style: normal; padding: 3px 8px; border-radius: 999px; background: var(--surface-deep); color: var(--copper); }
+.wo-badge { vertical-align: middle; margin-left: 8px; }
+.nav-soon { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; font-size: 13px; color: #dce9df99; }
+.nav-soon em { font: 500 9px var(--mono); letter-spacing: .08em; text-transform: uppercase; font-style: normal; opacity: .8; }
+.workspace-switch { display: block; margin: 0 0 14px; padding: 9px 12px; border: 1px solid #ffffff40; border-radius: 6px; color: #fff; text-decoration: none; font-size: 13px; position: relative; z-index: 1; }
+.workspace-switch:hover { background: #ffffff16; }
+@media (prefers-reduced-motion: reduce) { .wo-card { transition: none; } .wo-card:hover { transform: none; } }

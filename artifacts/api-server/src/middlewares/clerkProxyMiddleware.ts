@@ -1,0 +1,104 @@
+/**
+ * Clerk Frontend API proxy middleware.
+ *
+ * Proxies Clerk Frontend API requests through the application's public domain.
+ * It must be mounted before request-body parsers and is active only in
+ * production, where Replit configures the proxy URL and Clerk credentials.
+ */
+
+import type { IncomingHttpHeaders } from "http";
+import type { RequestHandler } from "express";
+import { createProxyMiddleware } from "http-proxy-middleware";
+
+const CLERK_FAPI = "https://frontend-api.clerk.dev";
+export const CLERK_PROXY_PATH = "/api/__clerk";
+
+export function getClerkProxyHost(req: {
+  headers: IncomingHttpHeaders;
+}): string | undefined {
+  const forwarded = req.headers["x-forwarded-host"];
+  const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  const firstHop = raw?.split(",")[0]?.trim();
+  return firstHop || req.headers.host?.trim() || undefined;
+}
+
+export function clerkProxyMiddleware(): RequestHandler {
+  if (process.env.NODE_ENV !== "production") {
+    return (_req, _res, next) => next();
+  }
+
+  const secretKey = process.env.CLERK_SECRET_KEY;
+  if (!secretKey) {
+    return (_req, _res, next) => next();
+  }
+
+  return createProxyMiddleware({
+    target: CLERK_FAPI,
+    // Express already restricts this middleware to CLERK_PROXY_PATH. Never
+    // interpret request paths or configuration as glob patterns: micromatch's
+    // braces dependency has no patched release for GHSA-vfj7-8cjw-p6xm.
+    pathFilter: () => true,
+    changeOrigin: true,
+    selfHandleResponse: true,
+    pathRewrite: (path: string) =>
+      path.replace(new RegExp(`^${CLERK_PROXY_PATH}`), ""),
+    on: {
+      proxyReq: (proxyReq, req) => {
+        const protocol = req.headers["x-forwarded-proto"] || "https";
+        const host = getClerkProxyHost(req) || "";
+        proxyReq.setHeader(
+          "Clerk-Proxy-Url",
+          `${protocol}://${host}${CLERK_PROXY_PATH}`,
+        );
+        proxyReq.setHeader("Clerk-Secret-Key", secretKey);
+
+        const forwardedFor = req.headers["x-forwarded-for"];
+        const clientIp =
+          (Array.isArray(forwardedFor) ? forwardedFor[0] : forwardedFor)
+            ?.split(",")[0]
+            ?.trim() ||
+          req.socket?.remoteAddress ||
+          "";
+        if (clientIp) proxyReq.setHeader("X-Forwarded-For", clientIp);
+      },
+      proxyRes: (proxyRes, req, res) => {
+        const responseHeaders = { ...proxyRes.headers };
+        delete responseHeaders["transfer-encoding"];
+        delete responseHeaders.connection;
+        delete responseHeaders["keep-alive"];
+
+        const status = proxyRes.statusCode ?? 502;
+        if (status < 200 || status === 204) {
+          delete responseHeaders["content-length"];
+        }
+
+        const bodyless =
+          req.method === "HEAD" ||
+          status < 200 ||
+          status === 204 ||
+          status === 304;
+        if (responseHeaders["content-length"] !== undefined || bodyless) {
+          res.writeHead(status, responseHeaders);
+          proxyRes.on("error", () => res.destroy());
+          proxyRes.pipe(res);
+          return;
+        }
+
+        const chunks: Buffer[] = [];
+        proxyRes.on("data", (chunk: Buffer) => chunks.push(chunk));
+        proxyRes.on("end", () => {
+          const body = Buffer.concat(chunks);
+          responseHeaders["content-length"] = String(body.length);
+          res.writeHead(status, responseHeaders);
+          res.end(body);
+        });
+        proxyRes.on("error", () => {
+          if (!res.headersSent) {
+            res.writeHead(502, { "content-length": "0" });
+          }
+          res.end();
+        });
+      },
+    },
+  }) as RequestHandler;
+}

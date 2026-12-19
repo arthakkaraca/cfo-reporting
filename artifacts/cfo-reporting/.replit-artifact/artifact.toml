@@ -1,0 +1,25 @@
+kind = "web"
+previewPath = "/"
+title = "CFO Reporting"
+description = "A Company-centered CFO workspace with secure QuickBooks Online sandbox account synchronization, statement-aware mappings, and source-reconciled Management P&L actuals for current month, prior month, prior year, and fiscal YTD. Transaction sync, budgets, and Balance Sheet actuals are not included."
+version = "1.0.0"
+id = "artifacts/cfo-reporting"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/api/companies", "/api/qbo", "/" ]
+localPort = 24180
+
+[services.development]
+run = "pnpm --filter @workspace/cfo-reporting run dev"
+
+[services.production.build]
+args = ["pnpm", "--filter", "@workspace/cfo-reporting", "run", "build"]
+
+[services.production.run]
+args = ["pnpm", "--filter", "@workspace/cfo-reporting", "run", "start"]
+
+[services.env]
+PORT = "24180"
+BASE_PATH = "/"

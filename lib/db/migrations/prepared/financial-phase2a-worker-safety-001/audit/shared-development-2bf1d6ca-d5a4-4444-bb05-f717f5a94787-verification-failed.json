@@ -1,0 +1,79 @@
+{
+  "audit_format": 1,
+  "version": "financial-phase2a-worker-safety-001",
+  "sha256": "1a070cb0f7b16724fc44deb43574aafcbf754b0a40ce7c9344fcce2647430152",
+  "target": "shared-development",
+  "attempt_id": "2bf1d6ca-d5a4-4444-bb05-f717f5a94787",
+  "role": "financial_migrator",
+  "external_recovery": {
+    "encrypted_package_and_checksum_external": true,
+    "original_session_secret_independent": true,
+    "confirmation_source": "user"
+  },
+  "approvals": {
+    "shared_development_migration": true,
+    "restricted_role_creation_and_rehearsed_grants": true,
+    "production": false,
+    "workers": false,
+    "schedules": false,
+    "live_qbo": false,
+    "deployment": false
+  },
+  "recorded_at": "2026-10-31T02:16:35.923Z",
+  "execution_timestamp": "2026-10-31T02:15:00.503Z",
+  "outcome": "COMMITTED_VERIFICATION_FAILED",
+  "migration_execution_attempts": 1,
+  "commit_acknowledged": true,
+  "execution_envelope_sha256": "85d45ca81acede29ab441b3a535121962a02d0596b9a1423e5e15f66d3a123ba",
+  "execution_control": "Outer fail-closed transaction validates destination/state, acquires transaction advisory lock, SET LOCAL ROLE financial_migrator, then executes the approved file bytes unchanged. Its BEGIN is nested (expected PostgreSQL warning); its COMMIT closes the sole actual transaction. Receipt SELECT follows commit.",
+  "preflight_legacy_state_matches_backup": true,
+  "full_role_verification_passed": true,
+  "checks": [
+    {
+      "name": "Development destination fingerprint unchanged",
+      "status": "PASS"
+    },
+    {
+      "name": "All 18 legacy table row fingerprints and column/key/index identities preserved",
+      "status": "PASS"
+    },
+    {
+      "name": "Exactly four approved financial tables owned by restricted role",
+      "status": "PASS"
+    },
+    {
+      "name": "Both exact-numeric domains installed under restricted ownership",
+      "status": "PASS"
+    },
+    {
+      "name": "Every named approved constraint is installed and all financial constraints validated",
+      "status": "PASS"
+    },
+    {
+      "name": "All thirteen explicit indexes installed; all 24 financial indexes valid and ready",
+      "status": "PASS"
+    },
+    {
+      "name": "All seven trigger function bodies match approved SQL SHA-256 hashes",
+      "status": "PASS"
+    },
+    {
+      "name": "All eight approved user triggers installed and enabled",
+      "status": "PASS"
+    },
+    {
+      "name": "Six-column snapshot-to-line FK preserves ordered tenant/company/source/count identity",
+      "status": "PASS"
+    },
+    {
+      "name": "Line ordinal uniqueness remains immediate",
+      "status": "PASS"
+    },
+    {
+      "name": "Generated exact-numeric line difference is stored",
+      "status": "FAIL"
+    }
+  ],
+  "reason": "Generated exact-numeric line difference is stored",
+  "automatic_retry_forbidden": true
+}

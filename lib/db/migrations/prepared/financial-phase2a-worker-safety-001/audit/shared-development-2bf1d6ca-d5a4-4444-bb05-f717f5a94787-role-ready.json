@@ -1,0 +1,52 @@
+{
+  "audit_format": 1,
+  "version": "financial-phase2a-worker-safety-001",
+  "sha256": "1a070cb0f7b16724fc44deb43574aafcbf754b0a40ce7c9344fcce2647430152",
+  "target": "shared-development",
+  "attempt_id": "2bf1d6ca-d5a4-4444-bb05-f717f5a94787",
+  "role": "financial_migrator",
+  "external_recovery": {
+    "encrypted_package_and_checksum_external": true,
+    "original_session_secret_independent": true,
+    "confirmation_source": "user"
+  },
+  "approvals": {
+    "shared_development_migration": true,
+    "restricted_role_creation_and_rehearsed_grants": true,
+    "production": false,
+    "workers": false,
+    "schedules": false,
+    "live_qbo": false,
+    "deployment": false
+  },
+  "recorded_at": "2026-10-31T02:14:19.025Z",
+  "execution_timestamp": null,
+  "outcome": "ROLE_READY",
+  "role_provisioning_commit_acknowledged": true,
+  "migration_execution_attempts": 0,
+  "role_permissions": {
+    "role": "financial_migrator",
+    "runs_ref": true,
+    "users_ref": true,
+    "attributes": {
+      "login": true,
+      "inherit": false,
+      "create_db": false,
+      "superuser": false,
+      "bypass_rls": false,
+      "create_role": false,
+      "replication": false
+    },
+    "schema_usage": true,
+    "companies_ref": true,
+    "schema_create": true,
+    "language_usage": true,
+    "database_create": false,
+    "integrations_ref": true,
+    "legacy_ownership": 0,
+    "report_type_usage": true,
+    "legacy_table_access": 0,
+    "provider_type_usage": true,
+    "elevated_memberships": 0
+  }
+}

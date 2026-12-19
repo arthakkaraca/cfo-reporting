@@ -1,0 +1,26 @@
+.coa-body{width:min(100%,1180px)}
+.coa-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:22px}
+.coa-card{border:1px solid #dfe2d8;border-radius:10px;background:var(--surface);padding:18px 20px;margin-bottom:18px}
+.coa-card h2{margin:0 0 6px;font-family:var(--display);font-size:18px;font-weight:500}
+.coa-stats{display:flex;flex-wrap:wrap;gap:8px 24px;font-size:12px;color:#56655a;margin:8px 0}
+.coa-tools{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px;align-items:center}
+.coa-in{min-height:36px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:#fff9;font:12px var(--sans);color:var(--ink);min-width:0}
+.coa-in:focus-visible{outline:3px solid rgba(72,100,78,.34)}
+.coa-wrap{overflow-x:auto;border:1px solid #dfe2d8;border-radius:10px;background:var(--surface)}
+.coa-table{width:100%;border-collapse:collapse;font-size:12px;min-width:860px}
+.coa-table th{background:#f4f4ec;color:#818b7f;font:9px var(--mono);letter-spacing:.11em;text-transform:uppercase;text-align:left;padding:10px 12px}
+.coa-table td{padding:9px 12px;border-top:1px solid #e8e9e1;vertical-align:middle}
+.coa-num{font-family:var(--mono)}
+.coa-tag{display:inline-block;padding:2px 7px;border-radius:99px;font-size:10px;border:1px solid var(--line)}
+.coa-tag.warn{background:#f8eee6;border-color:#dec8b9;color:#704937}
+.coa-tag.ok{background:#edf4e9;border-color:#c8d9c4;color:#405e47}
+.coa-sec{border-top:1px solid #e8e9e1;padding:12px 0}
+.coa-line{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0}
+.coa-pos{width:64px}
+.coa-bar{position:sticky;bottom:0;display:flex;gap:10px;align-items:center;padding:10px 14px;background:var(--mint);border:1px solid #c8d9c4;border-radius:8px;margin-top:10px;flex-wrap:wrap}
+.coa-btn-off{opacity:.55;cursor:not-allowed}
+.coa-money{text-align:right!important;white-space:nowrap;font-variant-numeric:tabular-nums}
+.coa-money.is-positive{color:#405e47}
+.coa-money.is-negative{color:#9a4033}
+.coa-activity-summary{border-left:3px solid #48644e}
+.coa-activity-summary .co-copy{font-size:12px;margin:8px 0}

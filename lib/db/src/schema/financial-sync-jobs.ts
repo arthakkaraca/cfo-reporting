@@ -1,0 +1,72 @@
+import { sql } from "drizzle-orm";
+import { bigint, check, date, foreignKey, index, integer, pgTable, smallint, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { companiesTable } from "./companies";
+import { integrationProvider, integrationsTable } from "./integrations";
+import { statementReportType } from "./reporting";
+import { usersTable } from "./users";
+import { financialSyncSchedulesTable as schedules } from "./financial-sync-schedules";
+
+export const financialSyncJobsTable = pgTable("financial_sync_jobs", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  batchId: uuid("batch_id").notNull(),
+  organizationId: uuid("organization_id").notNull(),
+  companyId: uuid("company_id").notNull(),
+  integrationId: uuid("integration_id").notNull(),
+  provider: integrationProvider("provider").notNull().default("QUICKBOOKS_ONLINE"),
+  sourceIdentity: text("source_identity").notNull(),
+  statementType: statementReportType("statement_type").notNull(),
+  reportingMonth: date("reporting_month", { mode: "string" }).notNull(),
+  requestedBasis: text("requested_basis").$type<"Cash" | "Accrual">(),
+  accountingBasis: text("accounting_basis").$type<"Cash" | "Accrual">(),
+  requestedByUserId: uuid("requested_by_user_id").notNull(),
+  triggerKind: text("trigger_kind").$type<"MANUAL" | "BACKFILL" | "SCHEDULED">().notNull(),
+  scheduleId: uuid("schedule_id"),
+  scheduledForMonth: date("scheduled_for_month", { mode: "string" }),
+  requestKey: text("request_key").notNull(),
+  status: text("status").$type<"QUEUED" | "RUNNING" | "RETRY_WAIT" | "RECONNECT_REQUIRED" | "SUCCEEDED" | "FAILED" | "CANCELLED">().notNull().default("QUEUED"),
+  attemptCount: integer("attempt_count").notNull().default(0),
+  maxAttempts: smallint("max_attempts").notNull().default(5),
+  availableAt: timestamp("available_at", { withTimezone: true, mode: "string" }).notNull().default(sql`clock_timestamp()`),
+  leaseId: uuid("lease_id"),
+  leaseGeneration: bigint("lease_generation", { mode: "bigint" }).notNull().default(sql`0`),
+  leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true, mode: "string" }),
+  startedAt: timestamp("started_at", { withTimezone: true, mode: "string" }),
+  finishedAt: timestamp("finished_at", { withTimezone: true, mode: "string" }),
+  errorCode: text("error_code"),
+  errorMessage: text("error_message"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().default(sql`clock_timestamp()`),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull().default(sql`clock_timestamp()`),
+}, t => [
+  check("financial_sync_jobs_source_identity_check", sql`source_identity ~ '^[0-9a-f]{64}$'`),
+  check("financial_sync_jobs_reporting_month_check", sql`extract(day FROM reporting_month) = 1 AND reporting_month >= DATE '1900-01-01' AND reporting_month < DATE '2200-01-01'`),
+  check("financial_sync_jobs_requested_basis_check", sql`requested_basis IN ('Cash', 'Accrual')`),
+  check("financial_sync_jobs_accounting_basis_check", sql`accounting_basis IN ('Cash', 'Accrual')`),
+  check("financial_sync_jobs_trigger_kind_check", sql`trigger_kind IN ('MANUAL', 'BACKFILL', 'SCHEDULED')`),
+  check("financial_sync_jobs_scheduled_for_month_check", sql`extract(day FROM scheduled_for_month) = 1 AND scheduled_for_month >= DATE '1900-01-01' AND scheduled_for_month < DATE '2200-01-01'`),
+  check("financial_sync_jobs_request_key_check", sql`request_key ~ '^[0-9a-f]{64}$'`),
+  check("financial_sync_jobs_status_check", sql`status IN ('QUEUED', 'RUNNING', 'RETRY_WAIT', 'RECONNECT_REQUIRED', 'SUCCEEDED', 'FAILED', 'CANCELLED')`),
+  check("financial_sync_jobs_attempt_count_check", sql`attempt_count >= 0`),
+  check("financial_sync_jobs_max_attempts_check", sql`max_attempts BETWEEN 1 AND 10`),
+  check("financial_sync_jobs_lease_generation_check", sql`lease_generation >= 0`),
+  check("financial_sync_jobs_error_code_check", sql`length(error_code) <= 100`),
+  check("financial_sync_jobs_error_message_check", sql`length(error_message) <= 500`),
+  check("fin_job_provider_ck", sql`provider = 'QUICKBOOKS_ONLINE'`),
+  check("fin_job_attempts_ck", sql`attempt_count <= max_attempts`),
+  check("fin_job_basis_ck", sql`requested_basis IS NULL OR accounting_basis IS NULL OR requested_basis = accounting_basis`),
+  check("fin_job_schedule_ck", sql`(trigger_kind = 'SCHEDULED' AND schedule_id IS NOT NULL AND scheduled_for_month IS NOT NULL) OR (trigger_kind <> 'SCHEDULED' AND schedule_id IS NULL AND scheduled_for_month IS NULL)`),
+  check("fin_job_lease_ck", sql`(status = 'RUNNING' AND lease_id IS NOT NULL AND lease_expires_at IS NOT NULL AND accounting_basis IS NOT NULL AND started_at IS NOT NULL AND attempt_count > 0 AND lease_generation > 0) OR (status <> 'RUNNING' AND lease_id IS NULL AND lease_expires_at IS NULL)`),
+  check("fin_job_finished_ck", sql`(status IN ('SUCCEEDED', 'FAILED', 'CANCELLED') AND finished_at IS NOT NULL) OR (status NOT IN ('SUCCEEDED', 'FAILED', 'CANCELLED') AND finished_at IS NULL)`),
+  foreignKey({ name: "financial_sync_jobs_requested_by_user_id_fkey", columns: [t.requestedByUserId], foreignColumns: [usersTable.id] }).onDelete("restrict"),
+  foreignKey({ name: "fin_job_company_org_fk", columns: [t.companyId, t.organizationId], foreignColumns: [companiesTable.id, companiesTable.organizationId] }).onUpdate("restrict").onDelete("restrict"),
+  foreignKey({ name: "fin_job_integration_fk", columns: [t.integrationId, t.companyId, t.provider], foreignColumns: [integrationsTable.id, integrationsTable.companyId, integrationsTable.provider] }).onUpdate("restrict").onDelete("restrict"),
+  foreignKey({ name: "fin_job_schedule_fk", columns: [t.scheduleId, t.organizationId, t.companyId, t.integrationId, t.sourceIdentity, t.statementType, t.requestedByUserId], foreignColumns: [schedules.id, schedules.organizationId, schedules.companyId, schedules.integrationId, schedules.sourceIdentity, schedules.statementType, schedules.authorizedByUserId] }).onUpdate("restrict").onDelete("restrict"),
+  unique("fin_job_request_uq").on(t.organizationId, t.requestedByUserId, t.requestKey),
+  unique("fin_job_snapshot_scope_uq").on(t.id, t.organizationId, t.companyId, t.integrationId, t.sourceIdentity, t.statementType, t.reportingMonth, t.accountingBasis),
+  uniqueIndex("fin_job_one_running_company_idx").on(t.companyId).where(sql`status = 'RUNNING'`),
+  uniqueIndex("fin_job_schedule_cycle_idx").on(t.scheduleId, t.scheduledForMonth, t.reportingMonth).where(sql`trigger_kind = 'SCHEDULED'`),
+  index("fin_job_claim_idx").on(t.availableAt, t.createdAt, t.id).where(sql`status IN ('QUEUED', 'RETRY_WAIT')`),
+  index("fin_job_expired_lease_idx").on(t.leaseExpiresAt, t.id).where(sql`status = 'RUNNING'`),
+  index("fin_job_batch_idx").on(t.organizationId, t.batchId, t.createdAt, t.id),
+]);
+export type FinancialSyncJob = typeof financialSyncJobsTable.$inferSelect;
+export type InsertFinancialSyncJob = typeof financialSyncJobsTable.$inferInsert;

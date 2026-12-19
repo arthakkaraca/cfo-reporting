@@ -1,0 +1,16 @@
+{
+  "version": "financial-phase2a-worker-safety-001",
+  "sha256": "1a070cb0f7b16724fc44deb43574aafcbf754b0a40ce7c9344fcce2647430152",
+  "file": "migration.sql",
+  "purpose": "prepared development-only candidate",
+  "original_proposal_sha256": {
+    "phase-2a-financial-statements.corrected.proposed.sql": "9aa325a67d3ca5d36ec3aab748be67b631571436e0fcc25d097e8165fe9f8ed0",
+    "financial-worker-safety.proposed.sql": "058f36d525b3a8967d44b6b2856f894911430b5a21bdba34bb83834e32d5f1ad"
+  },
+  "top_level_statements": 38,
+  "approved_create_statements": 34,
+  "transaction": "single BEGIN/COMMIT; lock_timeout 5s; statement_timeout 30s per statement",
+  "shared_database_approval": false,
+  "auto_registered": false,
+  "audit_strategy": "external version-controlled per-attempt JSON records; no added database DDL"
+}

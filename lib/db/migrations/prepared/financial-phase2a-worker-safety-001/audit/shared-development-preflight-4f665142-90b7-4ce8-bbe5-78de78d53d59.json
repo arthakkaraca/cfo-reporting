@@ -1,0 +1,31 @@
+{
+  "audit_format": 1,
+  "version": "financial-phase2a-worker-safety-001",
+  "sha256": "1a070cb0f7b16724fc44deb43574aafcbf754b0a40ce7c9344fcce2647430152",
+  "target": "shared-development",
+  "recorded_at": "2026-10-31T02:10:44.679Z",
+  "execution_timestamp": null,
+  "completed_at": null,
+  "outcome": "PREFLIGHT_BLOCKED",
+  "commit_acknowledged": false,
+  "migration_execution_attempts": 0,
+  "reason": "Verified financial_migrator role exists only in the disposable rehearsal; absent from shared development. Separate approval requested for shared role provisioning.",
+  "external_recovery_confirmation": {
+    "source": "explicit user confirmation",
+    "encrypted_package_and_checksum_outside_workspace": true,
+    "original_session_secret_independently_preserved": true,
+    "external_storage_tool_verified": false
+  },
+  "preflight": {
+    "read_only": true,
+    "destination_fingerprint_matches": true,
+    "postgres_version_num": 160010,
+    "public_table_count": 18,
+    "companies": 3,
+    "organizations": 1,
+    "phase2_job_table_absent": true,
+    "restricted_role_exists": false,
+    "full_schema_drift_validation": "pending"
+  },
+  "database_changes_performed": false
+}

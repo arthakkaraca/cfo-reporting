@@ -1,0 +1,116 @@
+{
+  "audit_format": 1,
+  "version": "financial-phase2a-worker-safety-001",
+  "sha256": "1a070cb0f7b16724fc44deb43574aafcbf754b0a40ce7c9344fcce2647430152",
+  "target": "shared-development",
+  "recorded_at": "2026-10-31T02:20:30.509Z",
+  "outcome": "READ_ONLY_RECONFIRMATION_PASSED",
+  "original_terminal_record": "lib/db/migrations/prepared/financial-phase2a-worker-safety-001/audit/shared-development-2bf1d6ca-d5a4-4444-bb05-f717f5a94787-verified.json",
+  "original_execution_timestamp": "2026-10-31T02:15:00.503Z",
+  "original_commit_acknowledged": true,
+  "total_migration_execution_attempts": 1,
+  "migration_execution_attempts_this_request": 0,
+  "database_writes_this_request": 0,
+  "role_permissions_exactly_match_approved_grants": true,
+  "legacy_tables_preserved": 18,
+  "companies_preserved": 3,
+  "organizations_preserved": 1,
+  "post_migration_catalog_matches_verified_baseline": true,
+  "role_permissions": {
+    "role": "financial_migrator",
+    "attributes": {
+      "login": true,
+      "inherit": false,
+      "superuser": false,
+      "bypass_rls": false,
+      "create_role": false,
+      "replication": false,
+      "create_database": false
+    },
+    "memberships": 0,
+    "type_grants": [
+      {
+        "type": "integration_provider",
+        "grantable": false,
+        "privilege": "USAGE"
+      },
+      {
+        "type": "statement_report_type",
+        "grantable": false,
+        "privilege": "USAGE"
+      }
+    ],
+    "column_grants": [
+      {
+        "table": "companies",
+        "column": "id",
+        "grantable": false,
+        "privilege": "REFERENCES"
+      },
+      {
+        "table": "companies",
+        "column": "organization_id",
+        "grantable": false,
+        "privilege": "REFERENCES"
+      },
+      {
+        "table": "integrations",
+        "column": "company_id",
+        "grantable": false,
+        "privilege": "REFERENCES"
+      },
+      {
+        "table": "integrations",
+        "column": "id",
+        "grantable": false,
+        "privilege": "REFERENCES"
+      },
+      {
+        "table": "integrations",
+        "column": "provider",
+        "grantable": false,
+        "privilege": "REFERENCES"
+      },
+      {
+        "table": "sync_runs",
+        "column": "company_id",
+        "grantable": false,
+        "privilege": "REFERENCES"
+      },
+      {
+        "table": "sync_runs",
+        "column": "id",
+        "grantable": false,
+        "privilege": "REFERENCES"
+      },
+      {
+        "table": "users",
+        "column": "id",
+        "grantable": false,
+        "privilege": "REFERENCES"
+      }
+    ],
+    "schema_grants": [
+      {
+        "schema": "public",
+        "grantable": false,
+        "privilege": "CREATE"
+      },
+      {
+        "schema": "public",
+        "grantable": false,
+        "privilege": "USAGE"
+      }
+    ],
+    "database_create": false,
+    "language_grants": [
+      {
+        "language": "plpgsql",
+        "grantable": false,
+        "privilege": "USAGE"
+      }
+    ],
+    "legacy_ownership": 0,
+    "legacy_select_or_write_access": 0
+  }
+}

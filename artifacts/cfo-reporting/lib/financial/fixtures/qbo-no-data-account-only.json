@@ -1,0 +1,25 @@
+{
+  "Header": {
+    "ReportName": "ProfitAndLoss",
+    "ReportBasis": "Accrual",
+    "StartPeriod": "2025-02-01",
+    "EndPeriod": "2025-02-28",
+    "SummarizeColumnsBy": "Total",
+    "Currency": "USD",
+    "Time": "2026-10-02T21:17:56-07:00",
+    "Option": [
+      { "Name": "AccountingStandard", "Value": "GAAP" },
+      { "Name": "NoReportData", "Value": "true" }
+    ]
+  },
+  "Columns": { "Column": [{ "ColType": "Account" }] },
+  "Rows": {
+    "Row": [
+      { "type": "Section", "group": "Income", "Header": { "ColData": [{ "value": "Income" }] }, "Summary": { "ColData": [{ "value": "Total Income" }] } },
+      { "type": "Section", "group": "GrossProfit", "Summary": { "ColData": [{ "value": "Gross Profit" }] } },
+      { "type": "Section", "group": "Expenses", "Header": { "ColData": [{ "value": "Expenses" }] }, "Summary": { "ColData": [{ "value": "Total Expenses" }] } },
+      { "type": "Section", "group": "NetOperatingIncome", "Summary": { "ColData": [{ "value": "Net Operating Income" }] } },
+      { "type": "Section", "group": "NetIncome", "Summary": { "ColData": [{ "value": "Net Income" }] } }
+    ]
+  }
+}
