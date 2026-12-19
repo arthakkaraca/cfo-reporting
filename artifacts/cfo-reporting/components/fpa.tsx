@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import type { FpaView } from "@/lib/fpa/service";
 import type { BudgetLine, Drivers, ScenarioKey, VarianceCell } from "@/lib/fpa/engine";
 import { LineChart } from "./mini-charts";
+import { aggregate, buildColumns, type Column, type ColumnOptions } from "@/lib/fpa/columns";
 import "./fpa.css";
 
 const SCEN: ScenarioKey[] = ["base", "upside", "downside"];
@@ -136,7 +137,7 @@ function Bva({ view, money, pct }: { view: FpaView; money: (v: number | null) =>
       <span><label className="rp-check"><input type="checkbox" checked={monthly} onChange={(e) => setMonthly(e.target.checked)} /> By month</label>
         <label className="rp-check"><input type="checkbox" checked={detail} onChange={(e) => setDetail(e.target.checked)} /> Show accounts</label></span></div>
     <p className="fpa-muted">▲ favorable · ▼ unfavorable. Revenue above budget and costs below budget are favorable. YTD covers {m.closedMonths} closed month{m.closedMonths === 1 ? "" : "s"}.</p>
-    <div className="fpa-scroll"><table className="rp-table fpa-table">
+    <div className="fpa-scroll"><table className="rp-table fpa-table fpa-firstcol">
       {monthly ? <><thead><tr><th></th>{m.months.map(x => <th key={x} className="num">{ml(x)}</th>)}</tr></thead>
         <tbody>{rows.map(r => <tr key={r.key} className={r.kind === "total" ? "fpa-total" : ""}><td className={r.kind === "account" ? "fpa-indent" : ""}>{r.label}</td>
           {r.months.map((c, i) => i < m.closedMonths ? <VarCell key={i} c={c} money={money} pct={pct} /> : <td key={i} className="num fpa-muted">{money(c.budget)}</td>)}</tr>)}</tbody></>
@@ -168,7 +169,7 @@ function BudgetGrid({ view, money, busy, onSave }: { view: FpaView; money: (v: n
   return <section>
     <div className="fpa-sub"><h2>Edit budget</h2>{view.canEdit ? <button type="button" className="co-btn co-btn-sm" disabled={!dirty || !!busy} onClick={() => onSave(lines)}>{busy === "budget" ? "Saving…" : dirty ? "Save budget" : "Saved"}</button> : null}</div>
     <p className="fpa-muted">Type amounts per month. Use “%” on a row to scale the whole line.</p>
-    <div className="fpa-scroll"><table className="rp-table fpa-table fpa-grid">
+    <div className="fpa-scroll"><table className="rp-table fpa-table fpa-grid fpa-firstcol">
       <thead><tr><th></th>{m.months.map(x => <th key={x} className="num">{ml(x)}</th>)}<th className="num">Total</th><th></th></tr></thead>
       <tbody>{cats.map(c => {
         const idx = lines.map((l, i) => [l, i] as const).filter(([l]) => l.category === c);
@@ -188,6 +189,8 @@ function ForecastPanel({ view, money, busy, onSave, onRange }: { view: FpaView; 
   const [sel, setSel] = useState<ScenarioKey>("base");
   const [draft, setDraft] = useState<Record<ScenarioKey, Drivers>>(() => JSON.parse(JSON.stringify(m.drivers)));
   const anyForecast = m.forecasts.base ?? m.forecasts.upside ?? m.forecasts.downside;
+  const [viewOpts, setViewOpts] = useState<ViewOpts>({ month: true, quarter: false, annual: false, accounts: true });
+  const cols = useMemo(() => (anyForecast ? buildColumns(anyForecast.months.map(x => x.month), view.plan?.fyStartMonth ?? 1, viewOpts) : []), [anyForecast, view.plan?.fyStartMonth, viewOpts]);
   const [from, setFrom] = useState(anyForecast?.startMonth ?? ""), [to, setTo] = useState(anyForecast?.endMonth ?? "");
   if (m.forecastNote) return <p className="co-copy">{m.forecastNote}</p>;
   const fc = SCEN.filter(s => m.forecasts[s]);
@@ -218,7 +221,8 @@ function ForecastPanel({ view, money, busy, onSave, onRange }: { view: FpaView; 
       <LineChart title="Cash balance by scenario" labels={labels} currency={m.currency} series={fc.map(s => ({ name: SLABEL[s], values: m.forecasts[s]!.months.map(x => x.cash) }))} />
       <LineChart title="Revenue by scenario" labels={labels} currency={m.currency} series={fc.map(s => ({ name: SLABEL[s], values: m.forecasts[s]!.months.map(x => x.revenue) }))} />
     </div>
-    <CashFlowTable f={m.forecasts[sel] ?? first} title={`Projected cash flow, ${SLABEL[m.forecasts[sel] ? sel : fc[0]!]} scenario`} money={money} scenarioPicker={
+    <ViewToggles v={viewOpts} set={setViewOpts} />
+    <CashFlowTable f={m.forecasts[sel] ?? first} cols={cols} title={`Projected cash flow, ${SLABEL[m.forecasts[sel] ? sel : fc[0]!]} scenario`} money={money} scenarioPicker={
       <span className="pt-tabs fpa-inline-tabs">{fc.map(s => <button key={s} className={sel === s ? "is-on" : ""} onClick={() => setSel(s)}>{SLABEL[s]}</button>)}</span>} />
     <h2>Assumptions</h2>
     <div className="pt-tabs">{SCEN.map(s => <button key={s} className={sel === s ? "is-on" : ""} onClick={() => setSel(s)}>{SLABEL[s]}</button>)}</div>
@@ -236,15 +240,25 @@ function ForecastPanel({ view, money, busy, onSave, onRange }: { view: FpaView; 
         onChange={(items) => upd({ cashItems: items })} amountLabel="Amount" />
       {view.canEdit ? <button type="button" className="co-btn" disabled={!!busy} onClick={() => onSave(sel, draft[sel])}>{busy === `s-${sel}` ? "Recalculating…" : `Save ${SLABEL[sel]} scenario`}</button> : null}
     </div>
-    <h2>{SLABEL[sel]} scenario by account</h2>
+    <h2>{SLABEL[sel]} scenario {viewOpts.accounts ? "by account" : "summary"}</h2>
     <p className="fpa-muted">Each account starts from its own average of the last 3 closed months. Change the rule on any line, then save the scenario to recalculate.</p>
-    {m.forecasts[sel] ? <AccountTable f={m.forecasts[sel]!} money={money} overrides={d.accountOverrides ?? {}} canEdit={view.canEdit}
+    <ViewToggles v={viewOpts} set={setViewOpts} />
+    {m.forecasts[sel] ? <AccountTable f={m.forecasts[sel]!} cols={cols} accounts={viewOpts.accounts} money={money} overrides={d.accountOverrides ?? {}} canEdit={view.canEdit}
       onChange={(o) => upd({ accountOverrides: o })} /> : null}
   </section>;
 }
 
 type Override = NonNullable<Drivers["accountOverrides"]>[string];
-function AccountTable({ f, money, overrides, canEdit, onChange }: { f: NonNullable<FpaView["model"]>["forecasts"]["base"] & object; money: (v: number | null) => string;
+type Fc = NonNullable<FpaView["model"]>["forecasts"]["base"] & object;
+type ViewOpts = ColumnOptions & { accounts: boolean };
+const colClass = (c: Column) => `num${c.kind !== "month" ? " fpa-agg" : ""}`;
+
+function ViewToggles({ v, set }: { v: ViewOpts; set: (v: ViewOpts) => void }) {
+  const box = (k: keyof ViewOpts, label: string) => <label className="rp-check"><input type="checkbox" checked={v[k]} onChange={(e) => set({ ...v, [k]: e.target.checked })} /> {label}</label>;
+  return <div className="fpa-toggles" role="group" aria-label="Table view">{box("month", "By month")}{box("quarter", "By quarter")}{box("annual", "Annual")}<span className="fpa-sep" />{box("accounts", "Show accounts")}</div>;
+}
+
+function AccountTable({ f, cols, accounts, money, overrides, canEdit, onChange }: { f: Fc; cols: Column[]; accounts: boolean; money: (v: number | null) => string;
   overrides: Record<string, Override>; canEdit: boolean; onChange: (o: Record<string, Override>) => void }) {
   const setRule = (id: string, mode: string, value?: number) => {
     const next = { ...overrides };
@@ -254,43 +268,53 @@ function AccountTable({ f, money, overrides, canEdit, onChange }: { f: NonNullab
     onChange(next);
   };
   const cats = ["Income", "COGS", "Expenses", "OtherIncome", "OtherExpenses"];
-  const sum = (key: "revenue" | "cogs" | "grossProfit" | "opex" | "netIncome", label: string) =>
-    <tr className="fpa-total" key={key}><td>{label}</td><td></td>{f.months.map(x => <td key={x.month} className="num">{money(x[key])}</td>)}<td className="num">{money(f.months.reduce((s, x) => s + x[key], 0))}</td></tr>;
-  return <div className="fpa-scroll"><table className="rp-table fpa-table">
-    <thead><tr><th>Account</th><th>Rule</th>{f.months.map(x => <th key={x.month} className="num">{ml(x.month)}</th>)}<th className="num">Period total</th></tr></thead>
+  const total = (vals: number[]) => vals.reduce((s, v) => s + v, 0);
+  const cells = (vals: number[]) => <>{cols.map(c => <td key={c.key} className={colClass(c)}>{money(aggregate(vals, c.idx, "sum"))}</td>)}<td className="num fpa-agg">{money(total(vals))}</td></>;
+  const sum = (key: "revenue" | "cogs" | "grossProfit" | "opex" | "otherNet" | "netIncome", label: string) =>
+    <tr className="fpa-total" key={key}><th scope="row" className="fpa-stick">{label}</th>{accounts ? <td></td> : null}{cells(f.months.map(x => x[key]))}</tr>;
+  return <div className="fpa-scroll"><table className="rp-table fpa-table fpa-frozen">
+    <thead><tr><th className="fpa-stick">Account</th>{accounts ? <th>Rule</th> : null}{cols.map(c => <th key={c.key} className={colClass(c)}>{c.label}</th>)}<th className="num fpa-agg">Period total</th></tr></thead>
     <tbody>{cats.flatMap(c => {
       const ls = f.lines.filter(l => l.category === c);
       if (!ls.length) return [];
-      const rows = [<tr className="fpa-cat" key={`h${c}`}><td colSpan={15}>{CAT_LABEL[c]}</td></tr>,
+      const rows = accounts ? [<tr className="fpa-cat" key={`h${c}`}><th scope="rowgroup" className="fpa-stick">{CAT_LABEL[c]}</th><td colSpan={cols.length + 2}></td></tr>,
         ...ls.map(l => { const o = overrides[l.id]; const editable = canEdit && l.id !== "__hires";
-          return <tr key={l.id}><td className="fpa-indent" title={`Run-rate ${money(l.runRate)} / month`}>{l.name}</td>
+          return <tr key={l.id}><th scope="row" className="fpa-stick fpa-indent" title={`Run-rate ${money(l.runRate)} / month`}>{l.name}</th>
             <td className="fpa-rule">{editable ? <span className="fpa-rulebox">
               <select value={o?.mode ?? "driver"} onChange={(e) => setRule(l.id, e.target.value)} aria-label={`Rule for ${l.name}`}>
                 <option value="driver">Scenario default</option><option value="growth">Own growth %/mo</option><option value="fixed">Fixed monthly amount</option></select>
               {o?.mode === "growth" ? <input type="number" step="0.5" value={o.pct} onChange={(e) => setRule(l.id, "growth", Number(e.target.value) || 0)} aria-label="Growth % per month" /> : null}
               {o?.mode === "fixed" ? <input type="number" step="100" value={o.amount} onChange={(e) => setRule(l.id, "fixed", Number(e.target.value) || 0)} aria-label="Monthly amount" /> : null}
               {!o ? <span className="fpa-muted">{l.rule}</span> : null}</span> : <span className="fpa-muted">{l.rule}</span>}</td>
-            {l.values.map((v, k) => <td key={k} className="num">{money(v)}</td>)}<td className="num">{money(l.values.reduce((s, v) => s + v, 0))}</td></tr>; })];
+            {cells(l.values)}</tr>; })] : [];
       if (c === "Income") rows.push(sum("revenue", "Total revenue"));
       if (c === "COGS") rows.push(sum("cogs", "Total cost of goods sold"), sum("grossProfit", "Gross profit"));
       if (c === "Expenses") rows.push(sum("opex", "Total operating expenses"));
       return rows;
     })}
+    {!accounts && f.lines.some(l => l.category === "OtherIncome" || l.category === "OtherExpenses") ? sum("otherNet", "Other income (net)") : null}
     {sum("netIncome", "Net income")}
     </tbody></table></div>;
 }
 
-function CashFlowTable({ f, title, money, scenarioPicker }: { f: NonNullable<FpaView["model"]>["forecasts"]["base"] & object; title: string; money: (v: number | null) => string; scenarioPicker: React.ReactNode }) {
+function CashFlowTable({ f, cols, title, money, scenarioPicker }: { f: Fc; cols: Column[]; title: string; money: (v: number | null) => string; scenarioPicker: React.ReactNode }) {
   type K = keyof (typeof f.months)[number]["cashFlow"];
-  const row = (label: string, key: K, cls = "", periodTotal = true) => <tr className={cls} key={key}><td>{label}</td>
-    {f.months.map(x => <td key={x.month} className={`num ${key === "closing" && x.cashFlow.closing < 0 ? "fpa-bad" : ""}`}>{money(x.cashFlow[key])}</td>)}
-    <td className="num">{periodTotal ? money(f.months.reduce((s, x) => s + x.cashFlow[key], 0)) : ""}</td></tr>;
+  const series = (key: K) => f.months.map(x => x.cashFlow[key]);
+  const row = (label: string, key: K, cls = "", mode: "sum" | "first" | "last" = "sum") => {
+    const v = series(key);
+    const all = f.months.map((_, i) => i);
+    return <tr className={cls} key={key}><th scope="row" className="fpa-stick">{label}</th>
+      {cols.map(c => { const val = aggregate(v, c.idx, mode); return <td key={c.key} className={`${colClass(c)} ${key === "closing" && val < 0 ? "fpa-bad" : ""}`}>{money(val)}</td>; })}
+      <td className="num fpa-agg">{money(aggregate(v, all, mode))}</td></tr>;
+  };
+  const bal = (label: string, vals: number[]) => <tr><th scope="row" className="fpa-stick fpa-muted">{label}</th>
+    {cols.map(c => <td key={c.key} className={`${colClass(c)} fpa-muted`}>{money(aggregate(vals, c.idx, "last"))}</td>)}<td className="num fpa-agg fpa-muted">{money(vals[vals.length - 1] ?? 0)}</td></tr>;
   return <section className="fpa-cf">
     <div className="fpa-sub"><h2>{title}</h2>{scenarioPicker}</div>
-    <div className="fpa-scroll"><table className="rp-table fpa-table">
-      <thead><tr><th></th>{f.months.map(x => <th key={x.month} className="num">{ml(x.month)}</th>)}<th className="num">Period total</th></tr></thead>
+    <div className="fpa-scroll"><table className="rp-table fpa-table fpa-frozen">
+      <thead><tr><th className="fpa-stick"></th>{cols.map(c => <th key={c.key} className={colClass(c)}>{c.label}</th>)}<th className="num fpa-agg">Period total</th></tr></thead>
       <tbody>
-        {row("Opening cash", "opening", "", false)}
+        {row("Opening cash", "opening", "", "first")}
         {row("Net income", "netIncome", "fpa-sub-row")}
         {row("(Increase) / decrease in receivables", "changeAr", "fpa-sub-row")}
         {row("Increase / (decrease) in payables", "changeAp", "fpa-sub-row")}
@@ -299,9 +323,9 @@ function CashFlowTable({ f, title, money, scenarioPicker }: { f: NonNullable<Fpa
         {row("Financing (loans, repayments, owner draws, capital)", "financing")}
         {row("Other one-off items", "other")}
         {row("Net change in cash", "netChange", "fpa-total")}
-        {row("Closing cash", "closing", "fpa-total", false)}
-        <tr><td className="fpa-muted">Receivables at month-end</td>{f.months.map(x => <td key={x.month} className="num fpa-muted">{money(x.ar)}</td>)}<td></td></tr>
-        <tr><td className="fpa-muted">Payables at month-end</td>{f.months.map(x => <td key={x.month} className="num fpa-muted">{money(x.ap)}</td>)}<td></td></tr>
+        {row("Closing cash", "closing", "fpa-total", "last")}
+        {bal("Receivables at period end", f.months.map(x => x.ar))}
+        {bal("Payables at period end", f.months.map(x => x.ap))}
       </tbody></table></div>
   </section>;
 }

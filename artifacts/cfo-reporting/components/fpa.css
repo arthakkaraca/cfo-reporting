@@ -48,3 +48,17 @@
 .fpa-range { margin-top: 4px; } .fpa-range input { padding: 6px 8px; border: 1px solid #c9d0d9; border-radius: 6px; font: inherit; }
 .fpa-cf { margin-top: 18px; } .fpa-sub-row td:first-child { padding-left: 24px; }
 .fpa-inline-tabs { margin: 0; } .fpa-item select { padding: 5px 8px; border: 1px solid #c9d0d9; border-radius: 5px; font: inherit; font-size: .8rem; }
+/* Frozen first column: stays visible while scrolling across periods. */
+.fpa-frozen { border-collapse: separate; border-spacing: 0; }
+.fpa-frozen .fpa-stick { position: sticky; left: 0; z-index: 1; background: #fff; text-align: left; font-weight: 500; min-width: 220px; max-width: 300px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 1px 0 0 #e6eaf0; }
+.fpa-frozen thead .fpa-stick { z-index: 2; background: #f4f4ec; }
+.fpa-frozen .fpa-total .fpa-stick, .fpa-frozen .fpa-total td { background: #f6f7f4; font-weight: 700; }
+.fpa-frozen .fpa-cat .fpa-stick, .fpa-frozen .fpa-cat td { background: #eef2ef; font-weight: 700; }
+.fpa-frozen .fpa-stick.fpa-indent { padding-left: 24px !important; }
+.fpa-agg { background: #f3f6f9; font-weight: 600; }
+.fpa-toggles { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin: 14px 0 6px; }
+.fpa-sep { width: 1px; height: 18px; background: #d5dbd1; }
+.fpa-firstcol { border-collapse: separate; border-spacing: 0; }
+.fpa-firstcol tr > :first-child { position: sticky; left: 0; z-index: 1; background: #fff; box-shadow: 1px 0 0 #e6eaf0; }
+.fpa-firstcol thead tr > :first-child { z-index: 2; background: #f4f4ec; }
+.fpa-firstcol .fpa-total > :first-child { background: #f6f7f4; }
