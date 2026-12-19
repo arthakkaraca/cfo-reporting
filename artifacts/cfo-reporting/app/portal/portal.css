@@ -1,27 +1,27 @@
-.pt-shell { min-height: 100dvh; background: #f6f6f1; color: #1f2a24; font-family: var(--sans, system-ui, sans-serif); }
+.pt-shell { min-height: 100dvh; background: #f6f8fa; color: #1f2a24; font-family: var(--sans, system-ui, sans-serif); }
 .pt-main { width: min(100%, 1180px); margin: 0 auto; padding: 18px clamp(16px, 4vw, 32px) 48px; }
 .pt-preview { margin-bottom: 12px; padding: 8px 12px; border-radius: 6px; background: #fff3d6; color: #7a5200; font-size: 13px; }
-.pt-top { display: flex; align-items: center; justify-content: space-between; padding: 6px 0 18px; border-bottom: 1px solid #e2e4dc; }
-.pt-logo { max-height: 44px; max-width: 220px; object-fit: contain; }
-.pt-brand { font-weight: 700; font-size: 15px; color: #1b4d3e; letter-spacing: -.01em; }
+.pt-top { display: flex; align-items: center; justify-content: space-between; padding: 6px 0 18px; border-bottom: 1px solid #e1e6ec; }
+.pt-logo { height: 40px; width: auto; max-width: 260px; object-fit: contain; }
+.pt-brand { font-weight: 700; font-size: 15px; color: #0f2a44; letter-spacing: -.01em; }
 .pt-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; margin-top: 24px; }
 .pt-eyebrow { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: #6b7a6f; }
 .pt-h1 { margin: 6px 0 0; font-size: clamp(26px, 4vw, 36px); letter-spacing: -.02em; }
 .pt-month { display: grid; gap: 4px; font-size: 12px; font-weight: 600; color: #4f5b53; }
 .pt-month select { min-height: 38px; padding: 6px 10px; border: 1px solid #c9d0c6; border-radius: 6px; background: #fff; font: inherit; font-size: 14px; }
 .pt-meta { margin: 8px 0 18px; color: #6b766d; font-size: 13px; }
-.pt-card { background: #fff; border: 1px solid #e2e4dc; border-radius: 10px; padding: 16px 18px; }
+.pt-card { background: #fff; border: 1px solid #e1e6ec; border-radius: 10px; padding: 16px 18px; }
 .pt-empty { margin-top: 24px; } .pt-empty h2 { margin: 0 0 6px; font-size: 18px; }
-.pt-note { margin-bottom: 18px; border-left: 4px solid #1b4d3e; } .pt-note h2 { margin: 0 0 6px; font-size: 14px; color: #1b4d3e; }
+.pt-note { margin-bottom: 18px; border-left: 4px solid #2bb582; } .pt-note h2 { margin: 0 0 6px; font-size: 14px; color: #0f2a44; }
 .pt-note p { margin: 0; white-space: pre-wrap; line-height: 1.6; font-size: 14px; }
 .pt-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
-.pt-tile { background: #fff; border: 1px solid #e2e4dc; border-radius: 10px; padding: 14px 16px; }
+.pt-tile { background: #fff; border: 1px solid #e1e6ec; border-radius: 10px; padding: 14px 16px; }
 .pt-tile-label { font-size: 12px; color: #6b766d; }
 .pt-tile-value { margin-top: 6px; font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
 .pt-tile-sub { margin-top: 4px; font-size: 12px; color: #6b766d; }
 .pt-up { color: #1d6b45; font-weight: 600; } .pt-down { color: #a33b2b; font-weight: 600; }
 .pt-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr)); gap: 14px; margin-top: 18px; }
-.pt-chart { margin: 0; background: #fff; border: 1px solid #e2e4dc; border-radius: 10px; padding: 12px 14px 10px; }
+.pt-chart { margin: 0; background: #fff; border: 1px solid #e1e6ec; border-radius: 10px; padding: 12px 14px 10px; }
 .pt-chart figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
 .pt-chart-title { font-size: 14px; font-weight: 600; }
 .pt-legend { display: flex; gap: 12px; font-size: 12px; color: #4f5b53; }
@@ -34,24 +34,24 @@
 .pt-section { margin-top: 26px; }
 .pt-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .pt-section h2 { margin: 0; font-size: 18px; }
-.pt-btn { min-height: 32px; padding: 0 12px; border: 1px solid #1b4d3e; border-radius: 6px; background: #fff; color: #1b4d3e; font: 600 12px var(--sans, system-ui, sans-serif); cursor: pointer; }
-.pt-btn:hover { background: #edf4e9; }
+.pt-btn { min-height: 32px; padding: 0 12px; border: 1px solid #0f2a44; border-radius: 6px; background: #fff; color: #0f2a44; font: 600 12px var(--sans, system-ui, sans-serif); cursor: pointer; }
+.pt-btn:hover { background: #eaf6f0; }
 .pt-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .pt-tabs button { padding: 6px 12px; border: 1px solid #d5dbd1; border-radius: 99px; background: #fff; font-size: 12px; cursor: pointer; }
-.pt-tabs button.is-on { background: #1b4d3e; border-color: #1b4d3e; color: #fff; }
-.pt-table-wrap { overflow-x: auto; background: #fff; border: 1px solid #e2e4dc; border-radius: 10px; }
+.pt-tabs button.is-on { background: #0f2a44; border-color: #0f2a44; color: #fff; }
+.pt-table-wrap { overflow-x: auto; background: #fff; border: 1px solid #e1e6ec; border-radius: 10px; }
 .pt-table { border-collapse: collapse; width: 100%; font-size: 13px; }
 .pt-table td, .pt-table th { padding: 5px 10px; white-space: nowrap; text-align: left; }
 .pt-table .pt-num { text-align: right; font-variant-numeric: tabular-nums; }
-.pt-row-title td { font-size: 16px; font-weight: 700; color: #1b4d3e; padding-top: 12px; }
+.pt-row-title td { font-size: 16px; font-weight: 700; color: #0f2a44; padding-top: 12px; }
 .pt-row-subtitle td { color: #6b766d; font-size: 12px; }
-.pt-row-header th { background: #eef3ec; font-size: 12px; text-align: center; border-bottom: 1px solid #1b4d3e; }
-.pt-row-section td { background: #f6f7f4; font-weight: 700; }
+.pt-row-header th { background: #eaf0f5; font-size: 12px; text-align: center; border-bottom: 1px solid #0f2a44; }
+.pt-row-section td { background: #f3f6f9; font-weight: 700; }
 .pt-row-total td { font-weight: 700; border-top: 1px solid #c9d0c6; }
 .pt-blank td { height: 8px; }
 .pt-list { display: grid; gap: 10px; margin-top: 18px; max-width: 520px; }
 .pt-link { display: flex; justify-content: space-between; text-decoration: none; color: inherit; font-weight: 600; }
-.pt-link:hover { border-color: #1b4d3e; }
+.pt-link:hover { border-color: #0f2a44; }
 .pt-foot { margin-top: 36px; color: #9aa39c; font-size: 12px; }
 @media print {
   .pt-top .cl-userButton-root, .pt-btn, .pt-tabs, .pt-month, .pt-preview, .pt-tip { display: none !important; }
