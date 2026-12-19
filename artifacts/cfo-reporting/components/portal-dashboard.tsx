@@ -111,17 +111,40 @@ function PlanSection({ plan, firmName }: { plan: NonNullable<PortalView["plan"]>
     </tbody></table></div>
     {p.scenarios.length ? <>
       <div className="pt-tiles" style={{ marginTop: 14 }}>{p.scenarios.map(s => <div className="pt-tile" key={s.key}>
-        <div className="pt-tile-label">{s.label} scenario, next 12 months</div>
+        <div className="pt-tile-label">{s.label} scenario, {ml(s.startMonth)} – {ml(s.endMonth)}</div>
         <div className="pt-tile-value">{m(s.totals.netIncome)}</div>
         <div className="pt-tile-sub">Net income · revenue {m(s.totals.revenue)}</div>
-        <div className="pt-tile-sub">Ending cash {m(s.endingCash)} · runway {s.runwayMonths === null ? "12+ months" : `${s.runwayMonths} months`}</div>
+        <div className="pt-tile-sub">Ending cash {m(s.endingCash)} · runway {s.runwayMonths === null ? `beyond ${ml(s.endMonth)}` : `${s.runwayMonths} months`}</div>
       </div>)}</div>
       <div className="pt-charts">
         <LineChart title="Projected cash balance" labels={p.scenarios[0]!.months.map(x => ml(x.month))} currency={p.currency} series={p.scenarios.map(s => ({ name: s.label, values: s.months.map(x => x.cash) }))} />
         <LineChart title="Projected revenue" labels={p.scenarios[0]!.months.map(x => ml(x.month))} currency={p.currency} series={p.scenarios.map(s => ({ name: s.label, values: s.months.map(x => x.revenue) }))} />
       </div>
+      <PlanCashFlow p={p} />
     </> : null}
   </section>;
+}
+
+function PlanCashFlow({ p }: { p: FpaPayload }) {
+  const [k, setK] = useState(0);
+  const s = p.scenarios[Math.min(k, p.scenarios.length - 1)];
+  if (!s || !("operating" in (s.months[0] ?? {}))) return null; // older published plans have no cash flow detail
+  const m = (v: number) => money(v, p.currency);
+  const row = (label: string, f: (x: (typeof s.months)[number]) => number, cls = "", total = true) => <tr className={cls}><td>{label}</td>
+    {s.months.map(x => <td key={x.month} className={`pt-num ${f(x) < 0 && label === "Closing cash" ? "pt-down" : ""}`}>{m(f(x))}</td>)}
+    <td className="pt-num">{total ? m(s.months.reduce((a, x) => a + f(x), 0)) : ""}</td></tr>;
+  return <div style={{ marginTop: 14 }}>
+    <div className="pt-section-head"><h2>Projected cash flow</h2>
+      <div className="pt-tabs" role="tablist">{p.scenarios.map((x, i) => <button key={x.key} role="tab" aria-selected={i === k} className={i === k ? "is-on" : ""} onClick={() => setK(i)}>{x.label}</button>)}</div></div>
+    <div className="pt-table-wrap"><table className="pt-table"><tbody>
+      <tr className="pt-row-header"><th></th>{s.months.map(x => <th key={x.month}>{ml(x.month)}</th>)}<th>Period total</th></tr>
+      {row("Net income", x => x.netIncome)}
+      {row("Cash from operations", x => x.operating, "pt-row-total")}
+      {row("Investing", x => x.investing)}
+      {row("Financing", x => x.financing)}
+      {row("Other one-off items", x => x.other)}
+      {row("Closing cash", x => x.cash, "pt-row-total", false)}
+    </tbody></table></div></div>;
 }
 
 export default function PortalDashboard({ view }: { view: PortalView }) {

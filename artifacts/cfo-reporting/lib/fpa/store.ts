@@ -17,11 +17,15 @@ CREATE TABLE IF NOT EXISTS fpa_plans (
   actuals_refreshed_at timestamptz,
   spreadsheet_id text,
   spreadsheet_url text,
+  forecast_from text,
+  forecast_to text,
   created_by_user_id uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (company_id, fiscal_year)
 );
+ALTER TABLE fpa_plans ADD COLUMN IF NOT EXISTS forecast_from text;
+ALTER TABLE fpa_plans ADD COLUMN IF NOT EXISTS forecast_to text;
 CREATE TABLE IF NOT EXISTS fpa_publications (
   company_id uuid PRIMARY KEY REFERENCES companies(id),
   organization_id uuid NOT NULL REFERENCES organizations(id),
@@ -61,10 +65,11 @@ export type Plan = {
   id: string; companyId: string; fiscalYear: number; fyStartMonth: number;
   budget: BudgetLine[]; scenarios: Partial<Record<ScenarioKey, Drivers>>;
   actuals: ActualsSnapshot | null; spreadsheetUrl: string | null; spreadsheetId: string | null; updatedAt: string;
+  range: { from: string; to: string } | null; // chosen forecast period; null = the 12 months after the last closed month
 };
 const row = (r: Record<string, any>): Plan => ({ id: r.id, companyId: r.company_id, fiscalYear: r.fiscal_year, fyStartMonth: r.fy_start_month,
   budget: r.budget ?? [], scenarios: r.scenarios ?? {}, actuals: r.actuals ?? null, spreadsheetUrl: r.spreadsheet_url, spreadsheetId: r.spreadsheet_id,
-  updatedAt: r.updated_at.toISOString() });
+  updatedAt: r.updated_at.toISOString(), range: r.forecast_from && r.forecast_to ? { from: r.forecast_from, to: r.forecast_to } : null });
 
 export async function listPlanYears(organizationId: string, companyId: string): Promise<number[]> {
   await ensureFpaSchema();
@@ -85,13 +90,14 @@ export async function createPlan(organizationId: string, companyId: string, user
   if (!rows[0]) throw new Error("plan_exists");
   return row(rows[0]);
 }
-export async function updatePlan(planId: string, organizationId: string, patch: { budget?: BudgetLine[]; scenarios?: Plan["scenarios"]; actuals?: ActualsSnapshot; sheet?: { id: string; url: string } }) {
+export async function updatePlan(planId: string, organizationId: string, patch: { budget?: BudgetLine[]; scenarios?: Plan["scenarios"]; actuals?: ActualsSnapshot; sheet?: { id: string; url: string }; range?: Plan["range"] }) {
   const sets: string[] = [], values: unknown[] = [planId, organizationId];
   const add = (sql: string, v: unknown) => { values.push(v); sets.push(sql.replace("?", `$${values.length}`)); };
   if (patch.budget) add("budget = ?", JSON.stringify(patch.budget));
   if (patch.scenarios) add("scenarios = ?", JSON.stringify(patch.scenarios));
   if (patch.actuals) { add("actuals = ?", JSON.stringify(patch.actuals)); sets.push("actuals_refreshed_at = now()"); }
   if (patch.sheet) { add("spreadsheet_id = ?", patch.sheet.id); add("spreadsheet_url = ?", patch.sheet.url); }
+  if (patch.range !== undefined) { add("forecast_from = ?", patch.range?.from ?? null); add("forecast_to = ?", patch.range?.to ?? null); }
   if (!sets.length) return;
   await pool.query(`UPDATE fpa_plans SET ${sets.join(", ")}, updated_at = now() WHERE id = $1 AND organization_id = $2`, values);
 }

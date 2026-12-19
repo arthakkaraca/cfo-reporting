@@ -1,6 +1,6 @@
 // FP&A engine regression. Pure; hand-checkable numbers.
 import assert from "node:assert/strict";
-import { addMonths, budgetVsActual, defaultDrivers, fiscalMonths, forecast, monthEnd, parsePnlByMonth, seedBudget, totalsFor } from "./engine";
+import { addMonths, budgetVsActual, defaultDrivers, fiscalMonths, forecast, forecastRange, monthEnd, monthSpan, parsePnlByMonth, seedBudget, totalsFor } from "./engine";
 
 // months
 assert.deepEqual(fiscalMonths(2026, 1).slice(0, 2), ["2026-01", "2026-02"]);
@@ -89,5 +89,31 @@ const gm = forecast(hm, hist, { cash: 0, ar: 0, ap: 0 }, { ...defaultDrivers("ba
 assert.equal(gm.months[0]!.cogs, 300); assert.equal(gm.lines.find(l => l.name === "Materials")!.rule, "Scaled to 70% gross margin");
 // Totals always equal the sum of the account lines.
 for (const fc of [f, g, gm]) fc.months.forEach((m, k) => assert.equal(round(fc.lines.reduce((s, l) => s + (l.category === "Income" ? l.values[k]! : -l.values[k]!), 0)), m.netIncome));
+// Forecast period: default 12 months after last closed; clamped to the first open month and 36 months.
+assert.deepEqual(forecastRange("2026-11"), { from: "2026-12", to: "2027-11" });
+assert.deepEqual(forecastRange("2026-11", { from: "2027-01", to: "2027-12" }), { from: "2027-01", to: "2027-12" });
+assert.deepEqual(forecastRange("2026-11", { from: "2026-06", to: "2026-09" }), { from: "2026-12", to: "2026-12" }, "can't forecast closed months");
+assert.deepEqual(forecastRange("2026-11", { from: "2027-01", to: "2031-12" }).to, "2029-11", "at most 36 months");
+assert.equal(monthSpan("2026-12", "2027-12"), 13);
+// A later period carries balances forward from the projected months in between.
+const drv = { ...defaultDrivers("base"), revenueGrowthPct: 3,
+  cashItems: [{ month: "2026-05", amount: -2000, label: "Truck", kind: "investing" as const }, { month: "2026-08", amount: 5000, label: "Loan", kind: "financing" as const }, { month: "2026-08", amount: -300, label: "Tax" }] };
+const full = forecast(hm, hist, { cash: 10000, ar: 1100, ap: 342 }, drv, { from: "2026-04", to: "2027-12" });
+const later = forecast(hm, hist, { cash: 10000, ar: 1100, ap: 342 }, drv, { from: "2027-01", to: "2027-12" });
+assert.equal(later.months.length, 12); assert.equal(later.startMonth, "2027-01"); assert.equal(later.firstOpenMonth, "2026-04");
+assert.deepEqual(later.months[0], full.months.find(x => x.month === "2027-01"), "Jan 2027 identical whether or not earlier months are shown");
+assert.equal(later.months[0]!.cashFlow.opening, full.months.find(x => x.month === "2026-12")!.cash);
+assert.equal(later.lines[0]!.values.length, 12);
+assert.equal(later.endingCash, full.months.find(x => x.month === "2027-12")!.cash);
+// Cash flow identities hold every month.
+for (const x of full.months) {
+  const c = x.cashFlow;
+  assert.equal(round(c.netIncome + c.changeAr + c.changeAp), c.operating);
+  assert.equal(round(c.operating + c.investing + c.financing + c.other), c.netChange);
+  assert.equal(round(c.opening + c.netChange), c.closing); assert.equal(c.closing, x.cash);
+}
+const may = full.months.find(x => x.month === "2026-05")!.cashFlow, aug = full.months.find(x => x.month === "2026-08")!.cashFlow;
+assert.deepEqual([may.investing, aug.financing, aug.other], [-2000, 5000, -300], "one-off items land in their section");
+assert.equal(full.months[1]!.cashFlow.opening, full.months[0]!.cashFlow.closing);
 function round(n: number) { return Math.round(n * 100) / 100; }
 console.log("PASS fpa engine");

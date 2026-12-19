@@ -45,3 +45,6 @@
 .fpa-excel { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 6px 0 4px; }
 .fpa-excel .is-disabled { opacity: .6; pointer-events: none; }
 .fpa-excel label { cursor: pointer; }
+.fpa-range { margin-top: 4px; } .fpa-range input { padding: 6px 8px; border: 1px solid #c9d0d9; border-radius: 6px; font: inherit; }
+.fpa-cf { margin-top: 18px; } .fpa-sub-row td:first-child { padding-left: 24px; }
+.fpa-inline-tabs { margin: 0; } .fpa-item select { padding: 5px 8px; border: 1px solid #c9d0d9; border-radius: 5px; font: inherit; font-size: .8rem; }

@@ -10,7 +10,7 @@ import { flattenReport, groupTotal, ReportShapeError } from "../report-packs/qbo
 import { createQboReader, googleForCompany } from "../report-packs/service";
 import { createSpreadsheet, GoogleError, replaceSpreadsheet, shareFile } from "../report-packs/google";
 import { getGoogleConnection } from "../report-packs/store";
-import { addMonths, CATEGORIES, defaultDrivers, fiscalMonths, monthEnd, parsePnlByMonth, SCENARIOS, seedBudget, type MonthlyByAccount } from "./engine";
+import { addMonths, CATEGORIES, defaultDrivers, fiscalMonths, MAX_FORECAST_MONTHS, monthEnd, monthSpan, parsePnlByMonth, SCENARIOS, seedBudget, type MonthlyByAccount } from "./engine";
 import { buildModel, fpaPayload, fpaTabs, fyLabel, type Model } from "./output";
 import { budgetTemplate, BudgetImportError, parseBudgetWorkbook } from "./excel";
 import { activeClientEmails, createPlan, getPlan, getPublication, listPlanYears, publishPlan, unpublishPlan, updatePlan, type ActualsSnapshot, type Plan } from "./store";
@@ -29,7 +29,7 @@ export async function getFpaView(tenant: Tenant, companyId: string, requestedYea
   ]);
   const fiscalYear = requestedYear ?? years[0] ?? Number(completedMonth().slice(0, 4));
   const plan = await getPlan(tenant.organizationId, companyId, fiscalYear);
-  const model = plan?.actuals ? buildModel(plan.fiscalYear, plan.fyStartMonth, plan.budget, plan.scenarios, plan.actuals) : null;
+  const model = plan?.actuals ? buildModel(plan.fiscalYear, plan.fyStartMonth, plan.budget, plan.scenarios, plan.actuals, plan.range) : null;
   const { actuals, ...rest } = plan ?? ({} as Plan);
   return {
     company: { id: company.id, name: company.name }, canEdit: tenant.role !== "MEMBER", qboConnected: !!identity, googleConnected: !!google,
@@ -78,7 +78,7 @@ const drivers = z.object({
   revenueGrowthPct: z.number().finite().min(-50).max(50), grossMarginPct: z.number().finite().min(-100).max(100).nullable(),
   opexGrowthPct: z.number().finite().min(-50).max(50),
   hires: z.array(z.object({ month, monthlyCost: money, label: z.string().max(100) }).strict()).max(50),
-  cashItems: z.array(z.object({ month, amount: money, label: z.string().max(100) }).strict()).max(50),
+  cashItems: z.array(z.object({ month, amount: money, label: z.string().max(100), kind: z.enum(["investing", "financing", "other"]).optional() }).strict()).max(50),
   dsoDays: z.number().finite().min(0).max(365).nullable(), dpoDays: z.number().finite().min(0).max(365).nullable(),
   accountOverrides: z.record(z.string().min(1).max(200), z.discriminatedUnion("mode", [
     z.object({ mode: z.literal("growth"), pct: z.number().finite().min(-50).max(100) }).strict(),
@@ -92,6 +92,7 @@ const action = z.discriminatedUnion("action", [
   z.object({ action: z.literal("saveBudget"), fiscalYear: year, budget: z.array(z.object({ id: z.string().min(1).max(200), name: z.string().min(1).max(300),
     category: z.enum(CATEGORIES as [string, ...string[]]), amounts: z.array(money).length(12) }).strict()).max(2000) }).strict(),
   z.object({ action: z.literal("saveScenario"), fiscalYear: year, scenario: z.enum(["base", "upside", "downside"]), drivers }).strict(),
+  z.object({ action: z.literal("saveRange"), fiscalYear: year, from: month.nullable(), to: month.nullable() }).strict(),
   z.object({ action: z.literal("exportSheet"), fiscalYear: year, share: z.boolean().default(false) }).strict(),
   z.object({ action: z.literal("publish"), fiscalYear: year, commentary: z.string().max(5000).optional() }).strict(),
   z.object({ action: z.literal("unpublish") }).strict(),
@@ -129,8 +130,18 @@ export async function fpaAction(tenant: Tenant, companyId: string, raw: unknown)
       await updatePlan(plan.id, tenant.organizationId, { scenarios: { ...plan.scenarios, [input.scenario]: input.drivers } });
       return { ...(await getFpaView(tenant, companyId, plan.fiscalYear)), message: "Scenario saved." };
     }
+    if (input.action === "saveRange") {
+      if (!input.from || !input.to) { await updatePlan(plan.id, tenant.organizationId, { range: null }); return { ...(await getFpaView(tenant, companyId, plan.fiscalYear)), message: "Forecast period reset to the 12 months after the last closed month." }; }
+      if (input.to < input.from) throw new AccountingError(400, "invalid_range", "The forecast end month must be on or after the start month.");
+      if (monthSpan(input.from, input.to) > MAX_FORECAST_MONTHS) throw new AccountingError(400, "invalid_range", `Choose a period of at most ${MAX_FORECAST_MONTHS} months.`);
+      await updatePlan(plan.id, tenant.organizationId, { range: { from: input.from, to: input.to } });
+      const v = await getFpaView(tenant, companyId, plan.fiscalYear);
+      const f = v.model?.forecasts.base;
+      const clamped = f && (f.startMonth !== input.from || f.endMonth !== input.to);
+      return { ...v, message: clamped ? `Forecast period saved. It can't start before ${f!.firstOpenMonth} (the first month without actuals) or run more than ${MAX_FORECAST_MONTHS} months past it, so it shows ${f!.startMonth} to ${f!.endMonth}.` : "Forecast period saved." };
+    }
     if (!plan.actuals) throw new AccountingError(409, "actuals_missing", "Refresh actuals from QuickBooks first.");
-    const model = buildModel(plan.fiscalYear, plan.fyStartMonth, plan.budget, plan.scenarios, plan.actuals);
+    const model = buildModel(plan.fiscalYear, plan.fyStartMonth, plan.budget, plan.scenarios, plan.actuals, plan.range);
     if (input.action === "publish") {
       await publishPlan(tenant.organizationId, companyId, plan.id, tenant.userId, fpaPayload(model), input.commentary?.trim() || null);
       return { ...(await getFpaView(tenant, companyId, plan.fiscalYear)), message: `${model.fyLabel} budget and forecast are now on ${company.name}'s dashboard.` };

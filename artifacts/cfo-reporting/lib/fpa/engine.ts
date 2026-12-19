@@ -160,13 +160,14 @@ export function budgetVsActual(budget: BudgetLine[], actuals: MonthlyByAccount, 
 }
 
 // ---------- forecast & scenarios ----------
+export type CashItemKind = "investing" | "financing" | "other";
 export type AccountOverride = { mode: "growth"; pct: number } | { mode: "fixed"; amount: number };
 export type Drivers = {
   revenueGrowthPct: number;          // monthly growth applied to each revenue account's run-rate
   grossMarginPct: number | null;     // null = cost of goods follows revenue at its recent ratio
   opexGrowthPct: number;             // monthly growth applied to each operating expense account's run-rate
   hires: { month: string; monthlyCost: number; label: string }[];      // separate expense line from that month on
-  cashItems: { month: string; amount: number; label: string }[];       // one-off cash in (+) / out (−): equipment, loans, draws
+  cashItems: { month: string; amount: number; label: string; kind?: CashItemKind }[]; // one-off cash in (+) / out (−)
   dsoDays: number | null;            // null = keep current
   dpoDays: number | null;
   accountOverrides?: Record<string, AccountOverride>; // per account: its own monthly growth %, or a fixed monthly amount
@@ -177,9 +178,12 @@ export function defaultDrivers(s: ScenarioKey): Drivers {
   return { revenueGrowthPct: s === "upside" ? 2 : s === "downside" ? -2 : 0, grossMarginPct: null,
     opexGrowthPct: s === "downside" ? 0.5 : 0, hires: [], cashItems: [], dsoDays: null, dpoDays: null, accountOverrides: {} };
 }
-export type ForecastMonth = Totals & { month: string; ar: number; ap: number; cash: number };
+/** Projected cash flow for one month (indirect method). */
+export type CashFlow = { opening: number; netIncome: number; changeAr: number; changeAp: number; operating: number;
+  investing: number; financing: number; other: number; netChange: number; closing: number };
+export type ForecastMonth = Totals & { month: string; ar: number; ap: number; cash: number; cashFlow: CashFlow };
 export type ForecastLine = { id: string; name: string; category: Category; runRate: number; rule: string; values: number[] };
-export type Forecast = { startMonth: string; base: { revenue: number; grossMarginPct: number; opex: number; otherNet: number; dsoDays: number; dpoDays: number };
+export type Forecast = { startMonth: string; endMonth: string; firstOpenMonth: string; base: { revenue: number; grossMarginPct: number; opex: number; otherNet: number; dsoDays: number; dpoDays: number };
   months: ForecastMonth[]; lines: ForecastLine[]; runwayMonths: number | null; endingCash: number; totals: Totals };
 
 /**
@@ -191,7 +195,24 @@ export type Forecast = { startMonth: string; base: { revenue: number; grossMargi
  *   other income/expense stay flat. A per-account override (growth % or fixed amount) wins.
  * Hires are their own expense line. AR/AP follow revenue and costs at DSO/DPO days.
  */
-export function forecast(historyMonths: string[], accounts: AccountSeries[], balances: { cash: number; ar: number; ap: number }, d: Drivers): Forecast {
+export const MAX_FORECAST_MONTHS = 36;
+/** Months from a to b inclusive (0 if b is before a). */
+export const monthSpan = (a: string, b: string) => Math.max(0, (Number(b.slice(0, 4)) - Number(a.slice(0, 4))) * 12 + Number(b.slice(5, 7)) - Number(a.slice(5, 7)) + 1);
+/**
+ * Default range: the 12 months after the last closed month. A chosen range is clamped so it never
+ * starts before the first open month and never runs past MAX_FORECAST_MONTHS from it.
+ */
+export function forecastRange(lastClosed: string, chosen?: { from: string; to: string } | null) {
+  const open = addMonths(lastClosed, 1), maxTo = addMonths(open, MAX_FORECAST_MONTHS - 1);
+  let from = chosen?.from && chosen.from > open ? chosen.from : open;
+  if (from > maxTo) from = maxTo;
+  let to = chosen?.to ?? addMonths(from, 11);
+  if (to < from) to = from;
+  if (to > maxTo) to = maxTo;
+  return { from, to };
+}
+export function forecast(historyMonths: string[], accounts: AccountSeries[], balances: { cash: number; ar: number; ap: number }, d: Drivers,
+  range?: { from: string; to: string } | null): Forecast {
   if (!historyMonths.length) throw new Error("Forecast needs at least one month of actuals.");
   const n = historyMonths.length, from = Math.max(0, n - 3), span = n - from;
   const runRate = (a: AccountSeries) => a.values.slice(from, n).reduce<number>((s, v) => s + (v ?? 0), 0) / span;
@@ -203,8 +224,11 @@ export function forecast(historyMonths: string[], accounts: AccountSeries[], bal
   const lastCosts = lastTotals.cogs + lastTotals.opex;
   const dso = d.dsoDays ?? (lastTotals.revenue > 0 ? balances.ar / lastTotals.revenue * 30 : 0);
   const dpo = d.dpoDays ?? (lastCosts > 0 ? balances.ap / lastCosts * 30 : 0);
-  const startMonth = addMonths(historyMonths[n - 1]!, 1);
-  const fMonths = Array.from({ length: 12 }, (_, k) => addMonths(startMonth, k));
+  // Project every month from the first open month to the end of the range (so balances carry forward),
+  // then report only the chosen range.
+  const firstOpen = addMonths(historyMonths[n - 1]!, 1);
+  const { from: startMonth, to: endMonth } = forecastRange(historyMonths[n - 1]!, range);
+  const fMonths = Array.from({ length: monthSpan(firstOpen, endMonth) }, (_, k) => addMonths(firstOpen, k));
   const overrides = d.accountOverrides ?? {};
   const grow = (base: number, pct: number, k: number) => round2(base * Math.pow(1 + pct / 100, k + 1));
   const pctLabel = (p: number) => `${p > 0 ? "+" : ""}${p}%/mo`;
@@ -249,18 +273,25 @@ export function forecast(historyMonths: string[], accounts: AccountSeries[], bal
 
   // 4) Totals, working capital and cash, month by month.
   let cash = balances.cash, ar = balances.ar, ap = balances.ap, runway: number | null = null;
-  const months: ForecastMonth[] = fMonths.map((month, k) => {
+  const allMonths: ForecastMonth[] = fMonths.map((month, k) => {
     const t = totalsFor(lines.map(l => ({ category: l.category, values: l.values })), k);
     const r = { revenue: round2(t.revenue), cogs: round2(t.cogs), grossProfit: round2(t.grossProfit), opex: round2(t.opex), otherNet: round2(t.otherNet), netIncome: round2(t.netIncome) };
     const newAr = round2(r.revenue * dso / 30), newAp = round2((r.cogs + r.opex) * dpo / 30);
-    const oneOff = d.cashItems.filter(c => c.month === month).reduce((s, c) => s + c.amount, 0);
-    cash = round2(cash + r.netIncome - (newAr - ar) + (newAp - ap) + oneOff);
+    const items = d.cashItems.filter(c => c.month === month);
+    const byKind = (kind: CashItemKind) => round2(items.filter(c => (c.kind ?? "other") === kind).reduce((s, c) => s + c.amount, 0));
+    const opening = cash, changeAr = round2(-(newAr - ar)), changeAp = round2(newAp - ap);
+    const operating = round2(r.netIncome + changeAr + changeAp), investing = byKind("investing"), financing = byKind("financing"), other = byKind("other");
+    const netChange = round2(operating + investing + financing + other);
+    cash = round2(opening + netChange);
     ar = newAr; ap = newAp;
     if (runway === null && cash < 0) runway = k;
-    return { month, ...r, ar, ap, cash };
+    return { month, ...r, ar, ap, cash, cashFlow: { opening, netIncome: r.netIncome, changeAr, changeAp, operating, investing, financing, other, netChange, closing: cash } };
   });
+  const skip = monthSpan(firstOpen, startMonth) - 1;
+  const months = allMonths.slice(skip);
+  for (const l of lines) l.values = l.values.slice(skip);
   const sum = (f: (m: ForecastMonth) => number) => round2(months.reduce((s, m) => s + f(m), 0));
   const totalsAll = { revenue: sum(m => m.revenue), cogs: sum(m => m.cogs), grossProfit: sum(m => m.grossProfit), opex: sum(m => m.opex), otherNet: sum(m => m.otherNet), netIncome: sum(m => m.netIncome) };
-  return { startMonth, base: { revenue: round2(baseRevenue), grossMarginPct: round2(d.grossMarginPct ?? trailingGm), opex: round2(avg(t => t.opex)), otherNet: round2(avg(t => t.otherNet)), dsoDays: round2(dso), dpoDays: round2(dpo) },
-    months, lines, runwayMonths: runway, endingCash: cash, totals: totalsAll };
+  return { startMonth, endMonth, firstOpenMonth: firstOpen, base: { revenue: round2(baseRevenue), grossMarginPct: round2(d.grossMarginPct ?? trailingGm), opex: round2(avg(t => t.opex)), otherNet: round2(avg(t => t.otherNet)), dsoDays: round2(dso), dpoDays: round2(dpo) },
+    months, lines, runwayMonths: runway, endingCash: months[months.length - 1]!.cash, totals: totalsAll };
 }

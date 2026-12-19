@@ -69,7 +69,8 @@ export default function Fpa({ initial }: { initial: FpaView }) {
         <ExcelBar view={view} busy={busy} onImported={(v) => { setView(v); setMessage(v.message ?? null); setError(null); }} onError={(e) => { setError(e); setMessage(null); }} setBusy={setBusy} />
         <BudgetGrid key={view.plan.updatedAt} view={view} money={money} busy={busy} onSave={(budget) => act({ action: "saveBudget", fiscalYear: view.fiscalYear, budget }, "budget")} />
       </> : null}
-      {tab === "forecast" ? <ForecastPanel key={view.plan.updatedAt} view={view} money={money} busy={busy} onSave={(scenario, drivers) => act({ action: "saveScenario", fiscalYear: view.fiscalYear, scenario, drivers }, `s-${scenario}`)} /> : null}
+      {tab === "forecast" ? <ForecastPanel key={view.plan.updatedAt} view={view} money={money} busy={busy} onSave={(scenario, drivers) => act({ action: "saveScenario", fiscalYear: view.fiscalYear, scenario, drivers }, `s-${scenario}`)}
+        onRange={(from, to) => act({ action: "saveRange", fiscalYear: view.fiscalYear, from, to }, "range")} /> : null}
       {view.canEdit ? <PublishPanel view={view} busy={busy} onPublish={(commentary) => act({ action: "publish", fiscalYear: view.fiscalYear, commentary }, "publish")} onUnpublish={() => act({ action: "unpublish" }, "unpublish")} /> : null}
     </>}
   </main>;
@@ -182,10 +183,12 @@ function BudgetGrid({ view, money, busy, onSave }: { view: FpaView; money: (v: n
   </section>;
 }
 
-function ForecastPanel({ view, money, busy, onSave }: { view: FpaView; money: (v: number | null) => string; busy: string | null; onSave: (s: ScenarioKey, d: Drivers) => void }) {
+function ForecastPanel({ view, money, busy, onSave, onRange }: { view: FpaView; money: (v: number | null) => string; busy: string | null; onSave: (s: ScenarioKey, d: Drivers) => void; onRange: (from: string | null, to: string | null) => void }) {
   const m = view.model!;
   const [sel, setSel] = useState<ScenarioKey>("base");
   const [draft, setDraft] = useState<Record<ScenarioKey, Drivers>>(() => JSON.parse(JSON.stringify(m.drivers)));
+  const anyForecast = m.forecasts.base ?? m.forecasts.upside ?? m.forecasts.downside;
+  const [from, setFrom] = useState(anyForecast?.startMonth ?? ""), [to, setTo] = useState(anyForecast?.endMonth ?? "");
   if (m.forecastNote) return <p className="co-copy">{m.forecastNote}</p>;
   const fc = SCEN.filter(s => m.forecasts[s]);
   const first = m.forecasts[fc[0]!]!;
@@ -193,20 +196,30 @@ function ForecastPanel({ view, money, busy, onSave }: { view: FpaView; money: (v
   const d = draft[sel];
   const upd = (patch: Partial<Drivers>) => setDraft(x => ({ ...x, [sel]: { ...x[sel], ...patch } }));
   const fmonth = first.months[0]!.month;
+  const runway = (r: number | null) => (r === null ? `Beyond ${ml(first.endMonth)}` : `${r} months`);
   return <section>
-    <div className="fpa-sub"><h2>Forecast, next 12 months</h2><span className="fpa-muted">From {ml(fmonth)}, built on the last 3 closed months.</span></div>
+    <div className="fpa-sub"><h2>Forecast {ml(first.startMonth)} – {ml(first.endMonth)}</h2><span className="fpa-muted">Built on the last 3 closed months; months between {ml(first.firstOpenMonth)} and the start are projected so opening balances carry forward.</span></div>
+    {view.canEdit ? <div className="rp-form fpa-range">
+      <label className="rp-field">Forecast from<input type="month" value={from} min={first.firstOpenMonth} onChange={(e) => setFrom(e.target.value)} /></label>
+      <label className="rp-field">to<input type="month" value={to} min={from} onChange={(e) => setTo(e.target.value)} /></label>
+      <button type="button" className="co-btn co-btn-sm" disabled={!!busy || !from || !to} onClick={() => onRange(from, to)}>{busy === "range" ? "Recalculating…" : "Apply period"}</button>
+      {view.plan?.range ? <button type="button" className="co-btn co-btn-sm co-btn-quiet" disabled={!!busy} onClick={() => onRange(null, null)}>Reset to next 12 months</button> : null}
+      <span className="fpa-muted">Up to 36 months after {ml(first.firstOpenMonth)}.</span>
+    </div> : null}
     <table className="rp-table fpa-table"><thead><tr><th></th>{fc.map(s => <th key={s} className="num">{SLABEL[s]}</th>)}</tr></thead><tbody>
       <tr><td>Revenue</td>{fc.map(s => <td key={s} className="num">{money(m.forecasts[s]!.totals.revenue)}</td>)}</tr>
       <tr><td>Gross profit</td>{fc.map(s => <td key={s} className="num">{money(m.forecasts[s]!.totals.grossProfit)}</td>)}</tr>
       <tr><td>Operating expenses</td>{fc.map(s => <td key={s} className="num">{money(m.forecasts[s]!.totals.opex)}</td>)}</tr>
       <tr className="fpa-total"><td>Net income</td>{fc.map(s => <td key={s} className="num">{money(m.forecasts[s]!.totals.netIncome)}</td>)}</tr>
       <tr><td>Ending cash</td>{fc.map(s => <td key={s} className="num">{money(m.forecasts[s]!.endingCash)}</td>)}</tr>
-      <tr><td>Cash runway</td>{fc.map(s => { const r = m.forecasts[s]!.runwayMonths; return <td key={s} className={`num ${r !== null && r < 6 ? "fpa-bad" : ""}`}>{r === null ? "12+ months" : `${r} months`}</td>; })}</tr>
+      <tr><td>Cash runway from {ml(first.firstOpenMonth)}</td>{fc.map(s => { const r = m.forecasts[s]!.runwayMonths; return <td key={s} className={`num ${r !== null && r < 6 ? "fpa-bad" : ""}`}>{runway(r)}</td>; })}</tr>
     </tbody></table>
     <div className="fpa-charts">
       <LineChart title="Cash balance by scenario" labels={labels} currency={m.currency} series={fc.map(s => ({ name: SLABEL[s], values: m.forecasts[s]!.months.map(x => x.cash) }))} />
       <LineChart title="Revenue by scenario" labels={labels} currency={m.currency} series={fc.map(s => ({ name: SLABEL[s], values: m.forecasts[s]!.months.map(x => x.revenue) }))} />
     </div>
+    <CashFlowTable f={m.forecasts[sel] ?? first} title={`Projected cash flow, ${SLABEL[m.forecasts[sel] ? sel : fc[0]!]} scenario`} money={money} scenarioPicker={
+      <span className="pt-tabs fpa-inline-tabs">{fc.map(s => <button key={s} className={sel === s ? "is-on" : ""} onClick={() => setSel(s)}>{SLABEL[s]}</button>)}</span>} />
     <h2>Assumptions</h2>
     <div className="pt-tabs">{SCEN.map(s => <button key={s} className={sel === s ? "is-on" : ""} onClick={() => setSel(s)}>{SLABEL[s]}</button>)}</div>
     <div className="pt-card fpa-drivers">
@@ -219,7 +232,7 @@ function ForecastPanel({ view, money, busy, onSave }: { view: FpaView; money: (v
       </div>
       <ItemList title="New hires (monthly cost from the start month)" items={d.hires.map(h => ({ month: h.month, amount: h.monthlyCost, label: h.label }))} firstMonth={fmonth}
         onChange={(items) => upd({ hires: items.map(i => ({ month: i.month, monthlyCost: i.amount, label: i.label })) })} amountLabel="Monthly cost" />
-      <ItemList title="One-off cash items (+ in, − out: loans, equipment, owner draws, tax payments)" items={d.cashItems} firstMonth={fmonth}
+      <ItemList title="One-off cash items (+ in, − out): equipment purchases, loans and repayments, owner draws, tax payments" items={d.cashItems} firstMonth={fmonth} withKind
         onChange={(items) => upd({ cashItems: items })} amountLabel="Amount" />
       {view.canEdit ? <button type="button" className="co-btn" disabled={!!busy} onClick={() => onSave(sel, draft[sel])}>{busy === `s-${sel}` ? "Recalculating…" : `Save ${SLABEL[sel]} scenario`}</button> : null}
     </div>
@@ -244,7 +257,7 @@ function AccountTable({ f, money, overrides, canEdit, onChange }: { f: NonNullab
   const sum = (key: "revenue" | "cogs" | "grossProfit" | "opex" | "netIncome", label: string) =>
     <tr className="fpa-total" key={key}><td>{label}</td><td></td>{f.months.map(x => <td key={x.month} className="num">{money(x[key])}</td>)}<td className="num">{money(f.months.reduce((s, x) => s + x[key], 0))}</td></tr>;
   return <div className="fpa-scroll"><table className="rp-table fpa-table">
-    <thead><tr><th>Account</th><th>Rule</th>{f.months.map(x => <th key={x.month} className="num">{ml(x.month)}</th>)}<th className="num">12-month total</th></tr></thead>
+    <thead><tr><th>Account</th><th>Rule</th>{f.months.map(x => <th key={x.month} className="num">{ml(x.month)}</th>)}<th className="num">Period total</th></tr></thead>
     <tbody>{cats.flatMap(c => {
       const ls = f.lines.filter(l => l.category === c);
       if (!ls.length) return [];
@@ -264,22 +277,48 @@ function AccountTable({ f, money, overrides, canEdit, onChange }: { f: NonNullab
       return rows;
     })}
     {sum("netIncome", "Net income")}
-    <tr><td>Accounts receivable</td><td></td>{f.months.map(x => <td key={x.month} className="num">{money(x.ar)}</td>)}<td></td></tr>
-    <tr><td>Accounts payable</td><td></td>{f.months.map(x => <td key={x.month} className="num">{money(x.ap)}</td>)}<td></td></tr>
-    <tr className="fpa-total"><td>Cash balance</td><td></td>{f.months.map(x => <td key={x.month} className={`num ${x.cash < 0 ? "fpa-bad" : ""}`}>{money(x.cash)}</td>)}<td></td></tr>
     </tbody></table></div>;
 }
 
-function ItemList({ title, items, firstMonth, onChange, amountLabel }: { title: string; items: { month: string; amount: number; label: string }[]; firstMonth: string;
-  onChange: (i: { month: string; amount: number; label: string }[]) => void; amountLabel: string }) {
+function CashFlowTable({ f, title, money, scenarioPicker }: { f: NonNullable<FpaView["model"]>["forecasts"]["base"] & object; title: string; money: (v: number | null) => string; scenarioPicker: React.ReactNode }) {
+  type K = keyof (typeof f.months)[number]["cashFlow"];
+  const row = (label: string, key: K, cls = "", periodTotal = true) => <tr className={cls} key={key}><td>{label}</td>
+    {f.months.map(x => <td key={x.month} className={`num ${key === "closing" && x.cashFlow.closing < 0 ? "fpa-bad" : ""}`}>{money(x.cashFlow[key])}</td>)}
+    <td className="num">{periodTotal ? money(f.months.reduce((s, x) => s + x.cashFlow[key], 0)) : ""}</td></tr>;
+  return <section className="fpa-cf">
+    <div className="fpa-sub"><h2>{title}</h2>{scenarioPicker}</div>
+    <div className="fpa-scroll"><table className="rp-table fpa-table">
+      <thead><tr><th></th>{f.months.map(x => <th key={x.month} className="num">{ml(x.month)}</th>)}<th className="num">Period total</th></tr></thead>
+      <tbody>
+        {row("Opening cash", "opening", "", false)}
+        {row("Net income", "netIncome", "fpa-sub-row")}
+        {row("(Increase) / decrease in receivables", "changeAr", "fpa-sub-row")}
+        {row("Increase / (decrease) in payables", "changeAp", "fpa-sub-row")}
+        {row("Cash from operations", "operating", "fpa-total")}
+        {row("Investing (equipment, other assets)", "investing")}
+        {row("Financing (loans, repayments, owner draws, capital)", "financing")}
+        {row("Other one-off items", "other")}
+        {row("Net change in cash", "netChange", "fpa-total")}
+        {row("Closing cash", "closing", "fpa-total", false)}
+        <tr><td className="fpa-muted">Receivables at month-end</td>{f.months.map(x => <td key={x.month} className="num fpa-muted">{money(x.ar)}</td>)}<td></td></tr>
+        <tr><td className="fpa-muted">Payables at month-end</td>{f.months.map(x => <td key={x.month} className="num fpa-muted">{money(x.ap)}</td>)}<td></td></tr>
+      </tbody></table></div>
+  </section>;
+}
+
+type Item = { month: string; amount: number; label: string; kind?: "investing" | "financing" | "other" };
+function ItemList({ title, items, firstMonth, onChange, amountLabel, withKind }: { title: string; items: Item[]; firstMonth: string;
+  onChange: (i: Item[]) => void; amountLabel: string; withKind?: boolean }) {
   return <div className="fpa-items"><div className="fpa-items-title">{title}</div>
     {items.map((it, i) => <div className="fpa-item" key={i}>
       <input type="month" value={it.month} onChange={(e) => onChange(items.map((x, k) => (k === i ? { ...x, month: e.target.value } : x)))} aria-label="Month" />
       <input type="number" value={it.amount} onChange={(e) => onChange(items.map((x, k) => (k === i ? { ...x, amount: Number(e.target.value) || 0 } : x)))} aria-label={amountLabel} />
       <input type="text" value={it.label} maxLength={100} placeholder="Description" onChange={(e) => onChange(items.map((x, k) => (k === i ? { ...x, label: e.target.value } : x)))} aria-label="Description" />
+      {withKind ? <select value={it.kind ?? "other"} onChange={(e) => onChange(items.map((x, k) => (k === i ? { ...x, kind: e.target.value as Item["kind"] } : x)))} aria-label="Type">
+        <option value="investing">Investing (equipment, assets)</option><option value="financing">Financing (loans, draws, capital)</option><option value="other">Other</option></select> : null}
       <button type="button" className="rp-linkbtn" onClick={() => onChange(items.filter((_, k) => k !== i))}>Remove</button>
     </div>)}
-    <button type="button" className="rp-linkbtn" onClick={() => onChange([...items, { month: firstMonth, amount: 0, label: "" }])}>+ Add</button>
+    <button type="button" className="rp-linkbtn" onClick={() => onChange([...items, { month: firstMonth, amount: 0, label: "", ...(withKind ? { kind: "other" as const } : {}) }])}>+ Add</button>
   </div>;
 }
 
