@@ -16,8 +16,8 @@ import { periodKeys, type AccountingBasis, type FinancialSnapshot, type PeriodKe
 import { columnFor, compareReports, flattenReport, groupTotal, totalColumn, ReportShapeError, type ReportTable } from "./qbo-table";
 import { computeKpis, type PeriodTotals } from "./kpis";
 import { buildTabs, type PackData } from "./layout";
-import { createFolder, createSpreadsheet, folderUsable, googleAccessToken, GoogleError } from "./google";
-import { finishRun, getCompanyFolder, getGoogleConnection, listRuns, saveCompanyFolder, setRootFolder, startRun, type PackRun } from "./store";
+import { createFolder, createSpreadsheet, folderUsable, googleAccessToken, GoogleError, replaceSpreadsheet } from "./google";
+import { findPreviousSheet, finishRun, getCompanyFolder, getGoogleConnection, listRuns, saveCompanyFolder, setRootFolder, startRun, type PackRun } from "./store";
 
 export const googleTokenScope = (organizationId: string) => `google:${organizationId}`;
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -40,7 +40,7 @@ export async function getPackView(tenant: Tenant, companyId: string): Promise<Pa
   };
 }
 
-const input = z.object({ month: z.string(), basis: z.enum(["Cash", "Accrual", "Company"]).default("Company") }).strict();
+const input = z.object({ month: z.string(), basis: z.enum(["Cash", "Accrual", "Company"]).default("Company"), replaceExisting: z.boolean().default(true) }).strict();
 
 /** Native QBO section totals used for KPIs; works for any P&L layout. */
 function totalsOf(table: ReportTable): PeriodTotals {
@@ -168,7 +168,10 @@ export async function generatePack(tenant: Tenant, companyId: string, raw: unkno
       folder = await createFolder(token, company.name, root);
       await saveCompanyFolder(tenant.organizationId, companyId, folder);
     }
-    const sheet = await createSpreadsheet(token, folder, `${company.name} - Financial Pack - ${month} (${basis})`, tabs);
+    // Same company, month and basis choice: update the earlier Sheet in place so shared links keep working.
+    const previous = parsed.data.replaceExisting ? await findPreviousSheet(tenant.organizationId, companyId, month, parsed.data.basis) : null;
+    const sheet = (previous ? await replaceSpreadsheet(token, previous, tabs) : null)
+      ?? await createSpreadsheet(token, folder, `${company.name} - Financial Pack - ${month} (${basis})`, tabs);
     await finishRun(runId, sheet);
   } catch (error) {
     const message = error instanceof QboRefreshRevokedError ? "QuickBooks authorization expired. Reconnect this company under Companies."

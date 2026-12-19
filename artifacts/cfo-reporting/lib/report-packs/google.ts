@@ -128,21 +128,29 @@ function cellData(v: string | number | null, f: CellFormat | undefined, style: R
   return { ...(userEnteredValue ? { userEnteredValue } : {}), userEnteredFormat: format };
 }
 
-/** Creates a spreadsheet in `folderId` with one tab per SheetTab; returns its id and URL. */
-export async function createSpreadsheet(token: string, folderId: string, name: string, tabs: SheetTab[]) {
-  const file = await api(token, "POST", "https://www.googleapis.com/drive/v3/files?fields=id&supportsAllDrives=true", {
-    name, mimeType: "application/vnd.google-apps.spreadsheet", parents: [folderId],
-  });
-  const spreadsheetId = String(file.id);
-  const sheets = await api(token, "GET", `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties`);
-  const defaultSheetId = (sheets.sheets as { properties: { sheetId: number } }[])[0]?.properties.sheetId;
-  const requests: unknown[] = tabs.map((tab, index) => ({ addSheet: { properties: {
-    sheetId: index + 1, title: tab.title, index,
+type SheetProps = { sheetId: number; title: string };
+async function sheetList(token: string, spreadsheetId: string): Promise<SheetProps[]> {
+  const json = await api(token, "GET", `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(sheetId,title)`);
+  return ((json.sheets ?? []) as { properties: SheetProps }[]).map(s => s.properties);
+}
+
+/**
+ * Replaces every tab of `spreadsheetId` with `tabs` in one batchUpdate, which
+ * Google applies all-or-nothing: if anything fails, the old contents stay.
+ * Old tabs are renamed out of the way, the new ones added, then the old ones removed.
+ */
+async function writeTabs(token: string, spreadsheetId: string, tabs: SheetTab[]) {
+  const existing = await sheetList(token, spreadsheetId);
+  const base = Math.max(0, ...existing.map(s => s.sheetId)) + 1;
+  const requests: unknown[] = [];
+  existing.forEach((s, i) => requests.push({ updateSheetProperties: { properties: { sheetId: s.sheetId, title: `__old_${Date.now()}_${i}` }, fields: "title" } }));
+  tabs.forEach((tab, index) => requests.push({ addSheet: { properties: {
+    sheetId: base + index, title: tab.title, index,
     gridProperties: { rowCount: Math.max(tab.rows.length + 5, 20), columnCount: Math.max(...tab.rows.map(r => r.cells.length), tab.widths.length, 2), frozenRowCount: tab.freezeRows, hideGridlines: true },
   } } }));
-  if (defaultSheetId !== undefined) requests.push({ deleteSheet: { sheetId: defaultSheetId } });
+  existing.forEach(s => requests.push({ deleteSheet: { sheetId: s.sheetId } }));
   tabs.forEach((tab, index) => {
-    const sheetId = index + 1;
+    const sheetId = base + index;
     requests.push({ updateCells: {
       start: { sheetId, rowIndex: 0, columnIndex: 0 }, fields: "userEnteredValue,userEnteredFormat",
       rows: tab.rows.map(row => ({ values: row.cells.map(c => cellData(c.v, c.f, row.style)) })),
@@ -151,6 +159,21 @@ export async function createSpreadsheet(token: string, folderId: string, name: s
       range: { sheetId, dimension: "COLUMNS", startIndex: i, endIndex: i + 1 }, properties: { pixelSize }, fields: "pixelSize",
     } }));
   });
-  await api(token, "POST", `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, { requests });
+  await api(token, "POST", `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`, { requests });
   return { spreadsheetId, url: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit` };
+}
+
+/** Creates a spreadsheet in `folderId` with one tab per SheetTab; returns its id and URL. */
+export async function createSpreadsheet(token: string, folderId: string, name: string, tabs: SheetTab[]) {
+  const file = await api(token, "POST", "https://www.googleapis.com/drive/v3/files?fields=id&supportsAllDrives=true", {
+    name, mimeType: "application/vnd.google-apps.spreadsheet", parents: [folderId],
+  });
+  return writeTabs(token, String(file.id), tabs);
+}
+
+/** Rewrites an existing spreadsheet in place (same file, same link). Null if it no longer exists or is in the trash. */
+export async function replaceSpreadsheet(token: string, spreadsheetId: string, tabs: SheetTab[]) {
+  if (!(await folderUsable(token, spreadsheetId))) return null;
+  try { return await writeTabs(token, spreadsheetId, tabs); }
+  catch (e) { if (e instanceof GoogleError && e.code === "not_found") return null; throw e; }
 }

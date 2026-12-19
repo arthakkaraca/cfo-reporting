@@ -18,6 +18,7 @@ export default function ReportPacks({ initial, notice }: { initial: PackView; no
   const [month, setMonth] = useState(initial.defaultMonth);
   const [basis, setBasis] = useState<"Company" | "Accrual" | "Cash">("Company");
   const [busy, setBusy] = useState(false);
+  const [replaceExisting, setReplaceExisting] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastUrl, setLastUrl] = useState<string | null>(null);
   const returnTo = `/companies/${view.company.id}/report-packs`;
@@ -29,7 +30,7 @@ export default function ReportPacks({ initial, notice }: { initial: PackView; no
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) { setError("Choose a reporting month."); return; }
     setBusy(true); setError(null); setLastUrl(null);
     try {
-      const res = await fetch(api, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ month, basis }) });
+      const res = await fetch(api, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ month, basis, replaceExisting }) });
       const body = await res.json().catch(() => null) as (PackView & { error?: string }) | null;
       if (!res.ok || !body) {
         setError(body?.error?.slice(0, 300) ?? `Generation failed (${res.status}).`);
@@ -73,12 +74,14 @@ export default function ReportPacks({ initial, notice }: { initial: PackView; no
         <select value={basis} onChange={(e) => setBasis(e.target.value as typeof basis)} disabled={busy}>
           <option value="Company">Company default</option><option value="Accrual">Accrual</option><option value="Cash">Cash</option>
         </select></label>
+      <label className="rp-check"><input type="checkbox" checked={replaceExisting} onChange={(e) => setReplaceExisting(e.target.checked)} disabled={busy} />
+        Update this month&apos;s existing Sheet (same link) instead of creating a new file</label>
       <button type="button" className="co-btn" onClick={generate} disabled={busy || !ready} data-testid="button-generate-pack">
         {busy ? "Generating… (up to a minute)" : "Generate Google Sheet"}</button>
     </section> : <p className="co-copy" style={{ marginTop: 16 }}>Read-only access: owners and admins generate report packs. You can open existing packs below.</p>}
 
     {error ? <div className="co-notice is-error" style={{ marginTop: 14 }} role="alert">{error}</div> : null}
-    {lastUrl ? <div className="co-notice" style={{ marginTop: 14 }} role="status">Report pack created. <a href={lastUrl} target="_blank" rel="noopener noreferrer">Open the Google Sheet</a></div> : null}
+    {lastUrl ? <div className="co-notice" style={{ marginTop: 14 }} role="status">Report pack ready. <a href={lastUrl} target="_blank" rel="noopener noreferrer">Open the Google Sheet</a></div> : null}
 
     <h2>History</h2>
     {view.runs.length === 0 ? <p className="co-copy">No report packs yet.</p> :

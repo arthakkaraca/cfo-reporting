@@ -16,3 +16,4 @@
 .rp-badge.running { background: #fff3d6; color: #7a5200; }
 .rp-err { display: block; margin-top: 4px; color: #8a1c15; font-size: .78rem; }
 .rp-env { font-family: var(--sans, system-ui, sans-serif); letter-spacing: normal; line-height: 1.6; display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 99px; background: #fff3d6; color: #7a5200; font-size: .7rem; font-weight: 700; vertical-align: middle; }
+.rp-check { display: flex; align-items: center; gap: 8px; font-size: .8rem; color: #4f5b53; max-width: 300px; min-height: 38px; }

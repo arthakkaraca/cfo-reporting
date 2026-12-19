@@ -117,3 +117,11 @@ export async function listRuns(organizationId: string, companyId: string): Promi
   const { rows } = await pool.query(`SELECT * FROM report_pack_runs WHERE organization_id = $1 AND company_id = $2 ORDER BY created_at DESC LIMIT 50`, [organizationId, companyId]);
   return rows.map(runRow);
 }
+
+/** The newest Sheet generated for this company, month and basis choice, if any. */
+export async function findPreviousSheet(organizationId: string, companyId: string, month: string, basis: string): Promise<string | null> {
+  const { rows } = await pool.query(`SELECT spreadsheet_id FROM report_pack_runs
+    WHERE organization_id = $1 AND company_id = $2 AND month = $3 AND basis = $4 AND status = 'succeeded' AND spreadsheet_id IS NOT NULL
+    ORDER BY created_at DESC LIMIT 1`, [organizationId, companyId, month, basis]);
+  return rows[0]?.spreadsheet_id ?? null;
+}
