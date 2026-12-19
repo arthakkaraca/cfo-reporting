@@ -63,3 +63,15 @@
 .mc-legend i, .mc-tip i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
 .mc-chart svg { width: 100%; height: auto; display: block; }
 .mc-tip { display: flex; flex-wrap: wrap; gap: 12px; min-height: 20px; font-size: 12px; font-variant-numeric: tabular-nums; } .mc-idle { color: #9aa39c; }
+.pp-h3 { margin: 0; font-size: 15px; }
+.pp-muted { color: #6b766d; font-size: 12px; margin: 6px 0 0; }
+.pp-toggles { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin: 8px 0; font-size: 13px; }
+.pp-check { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+.pp-sep { width: 1px; height: 16px; background: #d5dbe3; }
+.pp-frozen { border-collapse: separate; border-spacing: 0; }
+.pp-frozen .pp-stick { position: sticky; left: 0; z-index: 1; background: #fff; text-align: left; font-weight: 500; min-width: 220px; max-width: 300px; overflow: hidden; text-overflow: ellipsis; box-shadow: 1px 0 0 #e1e6ec; }
+.pp-frozen .pt-row-header .pp-stick { background: #eaf0f5; z-index: 2; }
+.pp-frozen .pt-row-total .pp-stick { font-weight: 700; }
+.pp-frozen .pt-row-section .pp-stick, .pp-frozen .pt-row-section td { background: #f3f6f9; font-weight: 700; }
+.pp-indent { padding-left: 24px !important; }
+.pp-agg { background: #f3f6f9; font-weight: 600; }

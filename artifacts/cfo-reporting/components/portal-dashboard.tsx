@@ -4,8 +4,7 @@ import { UserButton } from "@clerk/nextjs";
 import type { PortalView, TrendPoint } from "@/lib/portal/types";
 import type { Kpi } from "@/lib/report-packs/kpis";
 import type { SheetTab } from "@/lib/report-packs/layout";
-import type { FpaPayload } from "@/lib/fpa/output";
-import { LineChart } from "./mini-charts";
+import PortalPlan from "./portal-plan";
 
 const SERIES = ["#257de0", "#f47230"]; // validated categorical slots 1-2
 const money = (v: number, currency: string, compact = false) =>
@@ -96,57 +95,6 @@ function ReportTable({ tab, currency }: { tab: SheetTab; currency: string }) {
   </tbody></table></div>;
 }
 
-const ml = (m: string) => `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(m.slice(5, 7)) - 1]} ${m.slice(2, 4)}`;
-function PlanSection({ plan, firmName }: { plan: NonNullable<PortalView["plan"]>; firmName: string }) {
-  const p: FpaPayload = plan.payload;
-  const m = (v: number | null) => (v === null ? "–" : money(v, p.currency));
-  const totals = p.bva.filter(r => r.kind === "total");
-  return <section className="pt-section">
-    <div className="pt-section-head"><h2>Plan &amp; forecast, {p.fyLabel}</h2><span className="pt-meta">Published {new Date(plan.publishedAt).toLocaleDateString()}</span></div>
-    {plan.commentary ? <div className="pt-card pt-note"><h2>Notes from {firmName}</h2><p>{plan.commentary}</p></div> : null}
-    <div className="pt-table-wrap" style={{ marginTop: 10 }}><table className="pt-table"><tbody>
-      <tr className="pt-row-header"><th>Budget vs actual, year to date ({p.closedMonths} month{p.closedMonths === 1 ? "" : "s"})</th><th>Actual</th><th>Budget</th><th>Variance</th><th>Full-year budget</th></tr>
-      {totals.map(r => <tr key={r.key} className={r.key === "netIncome" ? "pt-row-total" : ""}><td>{r.label}</td><td className="pt-num">{m(r.ytd.actual)}</td><td className="pt-num">{m(r.ytd.budget)}</td>
-        <td className={`pt-num ${r.ytd.favorable === null ? "" : r.ytd.favorable ? "pt-up" : "pt-down"}`}>{r.ytd.variance === null ? "–" : `${r.ytd.favorable === null ? "" : r.ytd.favorable ? "▲ " : "▼ "}${m(r.ytd.variance)}`}</td><td className="pt-num">{m(r.fullYearBudget)}</td></tr>)}
-    </tbody></table></div>
-    {p.scenarios.length ? <>
-      <div className="pt-tiles" style={{ marginTop: 14 }}>{p.scenarios.map(s => <div className="pt-tile" key={s.key}>
-        <div className="pt-tile-label">{s.label} scenario, {ml(s.startMonth)} – {ml(s.endMonth)}</div>
-        <div className="pt-tile-value">{m(s.totals.netIncome)}</div>
-        <div className="pt-tile-sub">Net income · revenue {m(s.totals.revenue)}{s.totals.operatingIncome !== undefined ? ` · net operating income ${m(s.totals.operatingIncome)}` : ""}</div>
-        <div className="pt-tile-sub">Ending cash {m(s.endingCash)} · runway {s.runwayMonths === null ? `beyond ${ml(s.endMonth)}` : `${s.runwayMonths} months`}</div>
-      </div>)}</div>
-      <div className="pt-charts">
-        <LineChart title="Projected cash balance" labels={p.scenarios[0]!.months.map(x => ml(x.month))} currency={p.currency} series={p.scenarios.map(s => ({ name: s.label, values: s.months.map(x => x.cash) }))} />
-        <LineChart title="Projected revenue" labels={p.scenarios[0]!.months.map(x => ml(x.month))} currency={p.currency} series={p.scenarios.map(s => ({ name: s.label, values: s.months.map(x => x.revenue) }))} />
-      </div>
-      <PlanCashFlow p={p} />
-    </> : null}
-  </section>;
-}
-
-function PlanCashFlow({ p }: { p: FpaPayload }) {
-  const [k, setK] = useState(0);
-  const s = p.scenarios[Math.min(k, p.scenarios.length - 1)];
-  if (!s || !("operating" in (s.months[0] ?? {}))) return null; // older published plans have no cash flow detail
-  const m = (v: number) => money(v, p.currency);
-  const row = (label: string, f: (x: (typeof s.months)[number]) => number, cls = "", total = true) => <tr className={cls}><td>{label}</td>
-    {s.months.map(x => <td key={x.month} className={`pt-num ${f(x) < 0 && label === "Closing cash" ? "pt-down" : ""}`}>{m(f(x))}</td>)}
-    <td className="pt-num">{total ? m(s.months.reduce((a, x) => a + f(x), 0)) : ""}</td></tr>;
-  return <div style={{ marginTop: 14 }}>
-    <div className="pt-section-head"><h2>Projected cash flow</h2>
-      <div className="pt-tabs" role="tablist">{p.scenarios.map((x, i) => <button key={x.key} role="tab" aria-selected={i === k} className={i === k ? "is-on" : ""} onClick={() => setK(i)}>{x.label}</button>)}</div></div>
-    <div className="pt-table-wrap"><table className="pt-table"><tbody>
-      <tr className="pt-row-header"><th></th>{s.months.map(x => <th key={x.month}>{ml(x.month)}</th>)}<th>Period total</th></tr>
-      {row("Net income", x => x.netIncome)}
-      {row("Cash from operations", x => x.operating, "pt-row-total")}
-      {row("Investing", x => x.investing)}
-      {row("Financing", x => x.financing)}
-      {row("Other one-off items", x => x.other)}
-      {row("Closing cash", x => x.cash, "pt-row-total", false)}
-    </tbody></table></div></div>;
-}
-
 export default function PortalDashboard({ view }: { view: PortalView }) {
   const p = view.selected?.payload;
   const tabs = useMemo(() => p?.tabs ?? [], [p]);
@@ -189,7 +137,7 @@ export default function PortalDashboard({ view }: { view: PortalView }) {
         <ReportTable tab={current} currency={p.currency} />
       </section> : null}
     </>}
-    {view.plan ? <PlanSection plan={view.plan} firmName={view.firmName} /> : null}
+    {view.plan ? <PortalPlan plan={view.plan} firmName={view.firmName} /> : null}
     <footer className="pt-foot">Prepared by {view.firmName} from QuickBooks Online.</footer>
   </main>;
 }

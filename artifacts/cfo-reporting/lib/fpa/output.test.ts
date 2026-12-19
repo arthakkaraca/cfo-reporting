@@ -29,7 +29,10 @@ assert.ok(fpaTabs("Brava", ranged).find(t => t.title === "Scenarios")!.rows[1]!.
 const p = fpaPayload(m);
 assert.equal(typeof p.scenarios[0]!.months[0]!.operating, "number");
 assert.equal(p.scenarios.length, 3); assert.equal(p.bva.find(r => r.key === "netIncome")!.ytd.variance, -440);
-assert.ok(!JSON.stringify(p).includes("hires"), "client payload has no detailed assumptions");
+assert.ok(!JSON.stringify(p).includes("hires") && !JSON.stringify(p).includes("rule") && !JSON.stringify(p).includes("runRate"), "client payload has no rules or assumptions");
+assert.deepEqual(p.scenarios[0]!.lines!.map(l => l.name), ["Sales", "COGS", "Rent"]);
+assert.equal(p.bva.find(r => r.key === "3")!.category, "Expenses");
+assert.equal(p.scenarios[0]!.months[0]!.operatingIncome, p.scenarios[0]!.months[0]!.grossProfit - p.scenarios[0]!.months[0]!.opex);
 // No closed months yet and no balances: no forecast, clear note.
 const empty = buildModel(2027, 1, budget, {}, { ...snap, closedMonths: 0, lastClosedMonth: null, balances: null, current: { months: fiscalMonths(2027, 1), accounts: [] } });
 assert.equal(Object.keys(empty.forecasts).length, 0); assert.ok(empty.forecastNote);

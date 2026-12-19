@@ -143,7 +143,7 @@ export async function fpaAction(tenant: Tenant, companyId: string, raw: unknown)
     if (!plan.actuals) throw new AccountingError(409, "actuals_missing", "Refresh actuals from QuickBooks first.");
     const model = buildModel(plan.fiscalYear, plan.fyStartMonth, plan.budget, plan.scenarios, plan.actuals, plan.range);
     if (input.action === "publish") {
-      await publishPlan(tenant.organizationId, companyId, plan.id, tenant.userId, fpaPayload(model), input.commentary?.trim() || null);
+      await publishPlan(tenant.organizationId, companyId, plan.id, tenant.userId, fpaPayload(model, plan.fyStartMonth), input.commentary?.trim() || null);
       return { ...(await getFpaView(tenant, companyId, plan.fiscalYear)), message: `${model.fyLabel} budget and forecast are now on ${company.name}'s dashboard.` };
     }
     // exportSheet

@@ -116,20 +116,25 @@ export function fpaTabs(company: string, m: Model): SheetTab[] {
 }
 
 // ---------- client dashboard payload ----------
+type PayloadMonth = { month: string; revenue: number; cogs: number; grossProfit: number; opex: number; operatingIncome: number; otherNet: number; netIncome: number;
+  cash: number; ar: number; ap: number; operating: number; investing: number; financing: number; other: number;
+  opening: number; changeAr: number; changeAp: number; netChange: number };
 export type FpaPayload = {
-  version: 1; fyLabel: string; currency: string; closedMonths: number; months: string[];
-  bva: { key: string; label: string; kind: BvaRow["kind"]; ytd: BvaRow["ytd"]; fullYearBudget: number; monthly: { actual: number | null; budget: number }[] }[];
-  scenarios: { key: ScenarioKey; label: string; startMonth: string; endMonth: string;
-    months: { month: string; revenue: number; netIncome: number; cash: number; operating: number; investing: number; financing: number; other: number }[];
+  version: 1; fyLabel: string; fyStartMonth?: number; currency: string; closedMonths: number; months: string[];
+  bva: { key: string; label: string; kind: BvaRow["kind"]; category?: string | null; ytd: BvaRow["ytd"]; fullYearBudget: number; monthly: { actual: number | null; budget: number }[] }[];
+  scenarios: { key: ScenarioKey; label: string; startMonth: string; endMonth: string; months: PayloadMonth[];
+    lines?: { name: string; category: string; values: number[] }[];
     totals: { revenue: number; operatingIncome: number; netIncome: number }; endingCash: number; runwayMonths: number | null }[];
 };
-/** What clients see: category totals and accounts for budget vs actual, plus scenario results (no internal assumptions detail). */
-export function fpaPayload(m: Model): FpaPayload {
-  return { version: 1, fyLabel: m.fyLabel, currency: m.currency, closedMonths: m.closedMonths, months: m.months,
-    bva: m.bva.map(r => ({ key: r.key, label: r.label, kind: r.kind, ytd: r.ytd, fullYearBudget: r.fullYearBudget, monthly: r.months.map(c => ({ actual: c.actual, budget: c.budget })) })),
+/** What clients see: budget vs actual and scenario results down to account level, without the firm's rules and assumptions. */
+export function fpaPayload(m: Model, fyStartMonth?: number): FpaPayload {
+  return { version: 1, fyLabel: m.fyLabel, fyStartMonth, currency: m.currency, closedMonths: m.closedMonths, months: m.months,
+    bva: m.bva.map(r => ({ key: r.key, label: r.label, kind: r.kind, category: r.category, ytd: r.ytd, fullYearBudget: r.fullYearBudget, monthly: r.months.map(c => ({ actual: c.actual, budget: c.budget })) })),
     scenarios: SCENARIOS.filter(s => m.forecasts[s]).map(s => { const f = m.forecasts[s]!; return { key: s, label: SCENARIO_LABEL[s], startMonth: f.startMonth, endMonth: f.endMonth,
-      months: f.months.map(x => ({ month: x.month, revenue: x.revenue, netIncome: x.netIncome, cash: x.cash,
-        operating: x.cashFlow.operating, investing: x.cashFlow.investing, financing: x.cashFlow.financing, other: x.cashFlow.other })),
+      months: f.months.map(x => ({ month: x.month, revenue: x.revenue, cogs: x.cogs, grossProfit: x.grossProfit, opex: x.opex, operatingIncome: x.operatingIncome,
+        otherNet: x.otherNet, netIncome: x.netIncome, cash: x.cash, ar: x.ar, ap: x.ap, operating: x.cashFlow.operating, investing: x.cashFlow.investing,
+        financing: x.cashFlow.financing, other: x.cashFlow.other, opening: x.cashFlow.opening, changeAr: x.cashFlow.changeAr, changeAp: x.cashFlow.changeAp, netChange: x.cashFlow.netChange })),
+      lines: f.lines.map(l => ({ name: l.name, category: l.category, values: l.values })),
       totals: { revenue: f.totals.revenue, operatingIncome: f.totals.operatingIncome, netIncome: f.totals.netIncome }, endingCash: f.endingCash, runwayMonths: f.runwayMonths }; }) };
 }
 export { CATEGORIES };
