@@ -151,6 +151,17 @@ Tables (additive, created on first use, same SQL as `lib/report-packs/store.ts`)
 
 Branding: the firm name comes from the organization. To show a logo, add `artifacts/cfo-reporting/public/brand/logo.svg` (or `logo.png` / `logo.jpg`).
 
+## FP&A (Phase 3)
+
+Reporting → **FP&A** (`/fpa`, `/companies/[companyId]/fpa?year=YYYY`). One plan per company per fiscal year (fiscal start from QBO preferences).
+- **Create plan**: pulls this and last fiscal year's monthly P&L by account and the last closed month's balance sheet; seeds the budget from last year's actuals × revenue/cost growth %.
+- **Refresh actuals**: re-pulls QBO (throttled reader shared with report packs). Pages read the saved snapshot; no QBO calls on page load.
+- **Budget vs actual**: YTD and by month, favorable/unfavorable by line type; unbudgeted accounts still appear.
+- **Forecast**: rolling 12 months after the last closed month, from the last-3-month run-rate; drivers per scenario (base/upside/downside): monthly revenue growth, gross margin, expense growth, new hires, one-off cash items, DSO/DPO. Cash = prior cash + net income − ΔAR + ΔAP + one-offs; runway = full months before cash goes negative.
+- **Export to Google Sheet** (same company folder; updated in place) with optional view-only sharing to the company's invited client emails.
+- **Publish**: a client-facing summary (budget vs actual + scenario results, no detailed assumptions) appears on the client dashboard; one published plan per company.
+Code: `lib/fpa/engine.ts` (pure), `lib/fpa/output.ts` (model, Sheet tabs, client payload), `lib/fpa/store.ts`, `lib/fpa/service.ts`; tests `lib/fpa/engine.test.ts`, `lib/fpa/output.test.ts` (bundle with esbuild and run with node, like the report-pack test). Tables `fpa_plans`, `fpa_publications` are additive and created on first use.
+
 ## Runtime configuration
 
 The app must run as a Node.js Next.js server in production; static export cannot serve the OAuth callback or status routes. Configure `QBO_CLIENT_ID`, `QBO_CLIENT_SECRET`, and `QBO_REDIRECT_URI` in the environment, with the redirect URI registered at Intuit matching `/api/qbo/callback`.

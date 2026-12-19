@@ -37,6 +37,35 @@ function reportLabel(resource: string, p: Record<string, string>): string {
   return when ? `${name} (${when})` : name;
 }
 
+/** QuickBooks report reader shared by report packs and FP&A: at most 4 requests at once, refused requests retried. */
+export async function createQboReader(tenant: Tenant, companyId: string, realmId: string) {
+  const rawRead = await qboFinancialReader(realmId, rejected => getValidAccessToken(tenant, companyId, rejected));
+  // QuickBooks allows about 10 concurrent requests per company and throttles bursts.
+  return limited(4, async (resource: Parameters<typeof rawRead>[0], parameters: Record<string, string> = {}) => {
+    for (let attempt = 0; ; attempt++) {
+      try { return await rawRead(resource, parameters); }
+      catch (e) {
+        if (!(e instanceof AccountingError) || e.code !== "financial_provider_unavailable") throw e;
+        if (attempt >= 2) throw new AccountingError(e.status, "pack_report_unavailable",
+          `QuickBooks did not return the ${reportLabel(resource, parameters)} report after 3 tries. Wait a minute and try again.`);
+        await new Promise(r => setTimeout(r, 1500 * (attempt + 1)));
+      }
+    }
+  });
+}
+
+/** Google access token plus this company's Drive folder (created or recreated as needed). */
+export async function googleForCompany(tenant: Tenant, company: { id: string; name: string }) {
+  const google = await getGoogleConnection(tenant.organizationId);
+  if (!google) throw new AccountingError(409, "google_not_connected", "Connect Google Drive first (Reporting → Report Packs).");
+  const token = await googleAccessToken(decryptToken(google.encryptedRefreshToken, googleTokenScope(tenant.organizationId)));
+  let root = google.rootFolderId;
+  if (!root || !(await folderUsable(token, root))) { root = await createFolder(token, "CFO Reporting"); await setRootFolder(tenant.organizationId, root); }
+  let folder = await getCompanyFolder(tenant.organizationId, company.id);
+  if (!folder || !(await folderUsable(token, folder))) { folder = await createFolder(token, company.name, root); await saveCompanyFolder(tenant.organizationId, company.id, folder); }
+  return { token, folder };
+}
+
 export const googleTokenScope = (organizationId: string) => `google:${organizationId}`;
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const monthLabel = (month: string) => `${MONTHS[Number(month.slice(5, 7)) - 1]} ${month.slice(0, 4)}`;
@@ -85,20 +114,7 @@ export async function generatePack(tenant: Tenant, companyId: string, raw: unkno
   const runId = await startRun(tenant.organizationId, companyId, tenant.userId, month, parsed.data.basis);
   if (!runId) throw new AccountingError(409, "pack_in_progress", "A report pack is already being generated for this company. Wait for it to finish.");
   try {
-    const rawRead = await qboFinancialReader(identity.realmId, rejected => getValidAccessToken(tenant, companyId, rejected));
-    // QuickBooks allows about 10 concurrent requests per company and throttles bursts, so
-    // run at most 4 at a time and retry a refused request twice with a pause.
-    const read = limited(4, async (resource: Parameters<typeof rawRead>[0], parameters: Record<string, string> = {}) => {
-      for (let attempt = 0; ; attempt++) {
-        try { return await rawRead(resource, parameters); }
-        catch (e) {
-          if (!(e instanceof AccountingError) || e.code !== "financial_provider_unavailable") throw e;
-          if (attempt >= 2) throw new AccountingError(e.status, "pack_report_unavailable",
-            `QuickBooks did not return the ${reportLabel(resource, parameters)} report after 3 tries. Wait a minute and generate again.`);
-          await new Promise(r => setTimeout(r, 1500 * (attempt + 1)));
-        }
-      }
-    });
+    const read = await createQboReader(tenant, companyId, identity.realmId);
     const preferences = reportPreferences(await read("preferences"));
     const basis: AccountingBasis = parsed.data.basis === "Company" ? preferences.basis : parsed.data.basis;
     const periods = reportingPeriods(month, preferences.fiscalYearStartMonth);
@@ -193,17 +209,7 @@ export async function generatePack(tenant: Tenant, companyId: string, raw: unkno
       asOf: `As of ${dateLabel(periods.current.end)}`,
     });
 
-    const token = await googleAccessToken(decryptToken(google.encryptedRefreshToken, googleTokenScope(tenant.organizationId)));
-    let root = google.rootFolderId;
-    if (!root || !(await folderUsable(token, root))) {
-      root = await createFolder(token, "CFO Reporting");
-      await setRootFolder(tenant.organizationId, root);
-    }
-    let folder = await getCompanyFolder(tenant.organizationId, companyId);
-    if (!folder || !(await folderUsable(token, folder))) {
-      folder = await createFolder(token, company.name, root);
-      await saveCompanyFolder(tenant.organizationId, companyId, folder);
-    }
+    const { token, folder } = await googleForCompany(tenant, company);
     // Same company, month and basis choice: update the earlier Sheet in place so shared links keep working.
     const previous = parsed.data.replaceExisting ? await findPreviousSheet(tenant.organizationId, companyId, month, parsed.data.basis) : null;
     const sheet = (previous ? await replaceSpreadsheet(token, previous, tabs) : null)

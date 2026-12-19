@@ -177,3 +177,10 @@ export async function replaceSpreadsheet(token: string, spreadsheetId: string, t
   try { return await writeTabs(token, spreadsheetId, tabs); }
   catch (e) { if (e instanceof GoogleError && e.code === "not_found") return null; throw e; }
 }
+
+/** Gives `email` view-only access to a file the app created, with Google's usual notification email. */
+export async function shareFile(token: string, fileId: string, email: string, message?: string) {
+  const q = new URLSearchParams({ sendNotificationEmail: "true", supportsAllDrives: "true", fields: "id" });
+  if (message) q.set("emailMessage", message.slice(0, 500));
+  await api(token, "POST", `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?${q}`, { type: "user", role: "reader", emailAddress: email });
+}

@@ -9,6 +9,8 @@ import { requireCompany, requireConnectionManager, type Tenant } from "../access
 import { AccountingError } from "../accounting/errors";
 import { ensureReportPackSchema } from "../report-packs/store";
 import { requireViewerCompany, type Viewer } from "./access";
+import { getPublication } from "../fpa/store";
+import type { FpaPayload } from "../fpa/output";
 import type { ClientAccessRow, DashboardPayload, PortalView } from "./types";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -46,8 +48,10 @@ export async function getPortalView(viewer: Viewer, companyId: string, requested
     const r = rows[0];
     if (r) selected = { month: r.month, commentary: r.commentary, publishedAt: r.published_at.toISOString(), payload: r.payload as DashboardPayload };
   }
+  const pub = await getPublication(company.organizationId, company.id);
+  const plan = pub ? { payload: pub.payload as FpaPayload, commentary: pub.commentary, publishedAt: pub.publishedAt } : null;
   return { firmName: org?.name ?? "Your accountant", logoUrl: firmLogoUrl(), company: { id: company.id, name: company.name },
-    preview: viewer.kind === "firm", months, selected };
+    preview: viewer.kind === "firm", months, selected, plan };
 }
 
 // ---- Firm-side actions (OWNER/ADMIN) ----

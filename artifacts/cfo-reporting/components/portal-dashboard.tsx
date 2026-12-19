@@ -4,6 +4,8 @@ import { UserButton } from "@clerk/nextjs";
 import type { PortalView, TrendPoint } from "@/lib/portal/types";
 import type { Kpi } from "@/lib/report-packs/kpis";
 import type { SheetTab } from "@/lib/report-packs/layout";
+import type { FpaPayload } from "@/lib/fpa/output";
+import { LineChart } from "./mini-charts";
 
 const SERIES = ["#257de0", "#f47230"]; // validated categorical slots 1-2
 const money = (v: number, currency: string, compact = false) =>
@@ -94,6 +96,34 @@ function ReportTable({ tab, currency }: { tab: SheetTab; currency: string }) {
   </tbody></table></div>;
 }
 
+const ml = (m: string) => `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(m.slice(5, 7)) - 1]} ${m.slice(2, 4)}`;
+function PlanSection({ plan, firmName }: { plan: NonNullable<PortalView["plan"]>; firmName: string }) {
+  const p: FpaPayload = plan.payload;
+  const m = (v: number | null) => (v === null ? "–" : money(v, p.currency));
+  const totals = p.bva.filter(r => r.kind === "total");
+  return <section className="pt-section">
+    <div className="pt-section-head"><h2>Plan &amp; forecast, {p.fyLabel}</h2><span className="pt-meta">Published {new Date(plan.publishedAt).toLocaleDateString()}</span></div>
+    {plan.commentary ? <div className="pt-card pt-note"><h2>Notes from {firmName}</h2><p>{plan.commentary}</p></div> : null}
+    <div className="pt-table-wrap" style={{ marginTop: 10 }}><table className="pt-table"><tbody>
+      <tr className="pt-row-header"><th>Budget vs actual, year to date ({p.closedMonths} month{p.closedMonths === 1 ? "" : "s"})</th><th>Actual</th><th>Budget</th><th>Variance</th><th>Full-year budget</th></tr>
+      {totals.map(r => <tr key={r.key} className={r.key === "netIncome" ? "pt-row-total" : ""}><td>{r.label}</td><td className="pt-num">{m(r.ytd.actual)}</td><td className="pt-num">{m(r.ytd.budget)}</td>
+        <td className={`pt-num ${r.ytd.favorable === null ? "" : r.ytd.favorable ? "pt-up" : "pt-down"}`}>{r.ytd.variance === null ? "–" : `${r.ytd.favorable === null ? "" : r.ytd.favorable ? "▲ " : "▼ "}${m(r.ytd.variance)}`}</td><td className="pt-num">{m(r.fullYearBudget)}</td></tr>)}
+    </tbody></table></div>
+    {p.scenarios.length ? <>
+      <div className="pt-tiles" style={{ marginTop: 14 }}>{p.scenarios.map(s => <div className="pt-tile" key={s.key}>
+        <div className="pt-tile-label">{s.label} scenario, next 12 months</div>
+        <div className="pt-tile-value">{m(s.totals.netIncome)}</div>
+        <div className="pt-tile-sub">Net income · revenue {m(s.totals.revenue)}</div>
+        <div className="pt-tile-sub">Ending cash {m(s.endingCash)} · runway {s.runwayMonths === null ? "12+ months" : `${s.runwayMonths} months`}</div>
+      </div>)}</div>
+      <div className="pt-charts">
+        <LineChart title="Projected cash balance" labels={p.scenarios[0]!.months.map(x => ml(x.month))} currency={p.currency} series={p.scenarios.map(s => ({ name: s.label, values: s.months.map(x => x.cash) }))} />
+        <LineChart title="Projected revenue" labels={p.scenarios[0]!.months.map(x => ml(x.month))} currency={p.currency} series={p.scenarios.map(s => ({ name: s.label, values: s.months.map(x => x.revenue) }))} />
+      </div>
+    </> : null}
+  </section>;
+}
+
 export default function PortalDashboard({ view }: { view: PortalView }) {
   const p = view.selected?.payload;
   const tabs = useMemo(() => p?.tabs ?? [], [p]);
@@ -136,6 +166,7 @@ export default function PortalDashboard({ view }: { view: PortalView }) {
         <ReportTable tab={current} currency={p.currency} />
       </section> : null}
     </>}
+    {view.plan ? <PlanSection plan={view.plan} firmName={view.firmName} /> : null}
     <footer className="pt-foot">Prepared by {view.firmName} from QuickBooks Online.</footer>
   </main>;
 }

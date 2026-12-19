@@ -1,6 +1,7 @@
 // Shared (server + browser) shapes for the client dashboard. No server-only imports.
 import type { Kpi } from "../report-packs/kpis";
 import type { SheetTab } from "../report-packs/layout";
+import type { FpaPayload } from "../fpa/output";
 
 export type TrendPoint = {
   month: string; label: string;
@@ -16,5 +17,6 @@ export type PortalView = {
   firmName: string; logoUrl: string | null; company: { id: string; name: string };
   preview: boolean; months: { month: string; label: string }[];
   selected: { month: string; commentary: string | null; publishedAt: string; payload: DashboardPayload } | null;
+  plan: { payload: FpaPayload; commentary: string | null; publishedAt: string } | null;
 };
 export type ClientAccessRow = { id: string; email: string; status: "invited" | "active" | "revoked"; invitedAt: string; acceptedAt: string | null };

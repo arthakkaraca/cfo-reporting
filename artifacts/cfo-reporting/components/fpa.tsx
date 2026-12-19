@@ -1,0 +1,235 @@
+"use client";
+import { useMemo, useState } from "react";
+import type { FpaView } from "@/lib/fpa/service";
+import type { BudgetLine, Drivers, ScenarioKey, VarianceCell } from "@/lib/fpa/engine";
+import { LineChart } from "./mini-charts";
+import "./fpa.css";
+
+const SCEN: ScenarioKey[] = ["base", "upside", "downside"];
+const SLABEL: Record<ScenarioKey, string> = { base: "Base", upside: "Upside", downside: "Downside" };
+const CAT_LABEL: Record<string, string> = { Income: "Revenue", COGS: "Cost of goods sold", Expenses: "Operating expenses", OtherIncome: "Other income", OtherExpenses: "Other expenses" };
+const ml = (m: string) => `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(m.slice(5, 7)) - 1]} ${m.slice(2, 4)}`;
+
+export default function Fpa({ initial }: { initial: FpaView }) {
+  const [view, setView] = useState(initial);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [tab, setTab] = useState<"bva" | "budget" | "forecast">("bva");
+  const cur = view.model?.currency ?? "USD";
+  const money = (v: number | null | undefined) => (v === null || v === undefined ? "–" : new Intl.NumberFormat("en-US", { style: "currency", currency: /^[A-Z]{3}$/.test(cur) ? cur : "USD", maximumFractionDigits: 0 }).format(v));
+  const pct = (v: number | null | undefined) => (v === null || v === undefined ? "–" : `${(v * 100).toFixed(1)}%`);
+  const api = `/api/companies/${encodeURIComponent(view.company.id)}/fpa`;
+
+  async function act(body: Record<string, unknown>, label: string) {
+    setBusy(label); setError(null); setMessage(null);
+    try {
+      const res = await fetch(api, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const out = await res.json().catch(() => null) as (FpaView & { message?: string; error?: string }) | null;
+      if (!res.ok || !out) { setError(out?.error ?? `Request failed (${res.status}).`); return false; }
+      setView(out); if (out.message) setMessage(out.message); return true;
+    } catch { setError("The request did not complete. Please try again."); return false; }
+    finally { setBusy(null); }
+  }
+  async function changeYear(y: number) {
+    const res = await fetch(`${api}?year=${y}`, { credentials: "include" });
+    if (res.ok) { setView(await res.json()); const u = new URL(window.location.href); u.searchParams.set("year", String(y)); window.history.replaceState(null, "", u); }
+  }
+
+  const thisYear = new Date().getFullYear();
+  const yearOptions = Array.from(new Set([...view.years, view.fiscalYear, thisYear, thisYear + 1])).sort((a, b) => b - a);
+  const m = view.model;
+
+  return <main className="co-body fpa" aria-busy={!!busy}>
+    <div className="co-eyebrow">Reporting / {view.company.name} / FP&amp;A</div>
+    <h1>Budget, forecast &amp; scenarios</h1>
+    <p className="co-copy">Build the budget, compare it with QuickBooks actuals, and forecast the next 12 months under three scenarios.</p>
+
+    <section className="fpa-bar">
+      <label className="rp-field">Fiscal year<select value={view.fiscalYear} onChange={(e) => changeYear(Number(e.target.value))} disabled={!!busy}>
+        {yearOptions.map(y => <option key={y} value={y}>{y}{view.years.includes(y) ? "" : " (no plan yet)"}</option>)}</select></label>
+      {view.plan && view.canEdit ? <>
+        <button type="button" className="co-btn co-btn-sm co-btn-quiet" disabled={!!busy || !view.qboConnected} onClick={() => act({ action: "refresh", fiscalYear: view.fiscalYear }, "refresh")}>{busy === "refresh" ? "Refreshing…" : "Refresh actuals from QuickBooks"}</button>
+        <ExportControl view={view} busy={busy} onExport={(share) => act({ action: "exportSheet", fiscalYear: view.fiscalYear, share }, "export")} />
+      </> : null}
+      {view.plan?.actualsRefreshedAt ? <span className="fpa-muted">Actuals as of {new Date(view.plan.actualsRefreshedAt).toLocaleString()}{m ? ` · closed through ${m.closedMonths ? ml(m.months[m.closedMonths - 1]!) : "no months yet"}` : ""}</span> : null}
+      {view.plan?.spreadsheetUrl ? <a className="fpa-link" href={view.plan.spreadsheetUrl} target="_blank" rel="noopener noreferrer">Open Google Sheet</a> : null}
+    </section>
+    {!view.qboConnected ? <div className="co-notice is-error">QuickBooks is not connected for this company. Connect it under Accounting / Companies.</div> : null}
+    {error ? <div className="co-notice is-error" role="alert">{error}</div> : null}
+    {message ? <div className="co-notice" role="status">{message}</div> : null}
+
+    {!view.plan ? <CreatePlan view={view} busy={busy} onCreate={(r, c) => act({ action: "create", fiscalYear: view.fiscalYear, revenueGrowthPct: r, costGrowthPct: c }, "create")} /> : !m ? <p>Refresh actuals to load QuickBooks figures.</p> : <>
+      <div className="pt-tabs fpa-tabs" role="tablist">
+        {(["bva", "budget", "forecast"] as const).map(k => <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "is-on" : ""} onClick={() => setTab(k)}>
+          {k === "bva" ? "Budget vs actual" : k === "budget" ? "Edit budget" : "Forecast & scenarios"}</button>)}
+      </div>
+      {tab === "bva" ? <Bva view={view} money={money} pct={pct} /> : null}
+      {tab === "budget" ? <BudgetGrid key={view.plan.updatedAt} view={view} money={money} busy={busy} onSave={(budget) => act({ action: "saveBudget", fiscalYear: view.fiscalYear, budget }, "budget")} /> : null}
+      {tab === "forecast" ? <ForecastPanel key={view.plan.updatedAt} view={view} money={money} busy={busy} onSave={(scenario, drivers) => act({ action: "saveScenario", fiscalYear: view.fiscalYear, scenario, drivers }, `s-${scenario}`)} /> : null}
+      {view.canEdit ? <PublishPanel view={view} busy={busy} onPublish={(commentary) => act({ action: "publish", fiscalYear: view.fiscalYear, commentary }, "publish")} onUnpublish={() => act({ action: "unpublish" }, "unpublish")} /> : null}
+    </>}
+  </main>;
+}
+
+function ExportControl({ view, busy, onExport }: { view: FpaView; busy: string | null; onExport: (share: boolean) => void }) {
+  const [share, setShare] = useState(false);
+  return <span className="fpa-export">
+    <button type="button" className="co-btn co-btn-sm" disabled={!!busy || !view.googleConnected} title={view.googleConnected ? "" : "Connect Google Drive on the Report Packs page first"} onClick={() => onExport(share)}>{busy === "export" ? "Writing Sheet…" : view.plan?.spreadsheetUrl ? "Update Google Sheet" : "Export to Google Sheet"}</button>
+    <label className="rp-check"><input type="checkbox" checked={share} onChange={(e) => setShare(e.target.checked)} /> Share (view only) with {view.clientCount ? `${view.clientCount} invited client contact${view.clientCount === 1 ? "" : "s"}` : "invited clients"}</label>
+  </span>;
+}
+
+function CreatePlan({ view, busy, onCreate }: { view: FpaView; busy: string | null; onCreate: (rev: number, cost: number) => void }) {
+  const [rev, setRev] = useState(10), [cost, setCost] = useState(5);
+  if (!view.canEdit) return <p className="co-copy">No plan for {view.fiscalYear} yet. An owner or admin can create one.</p>;
+  return <section className="pt-card fpa-create">
+    <h2>Create the {view.fiscalYear} plan</h2>
+    <p className="co-copy">The budget starts from last fiscal year&apos;s actuals in QuickBooks, month by month, adjusted by these growth rates. You can edit every month afterwards.</p>
+    <div className="rp-form">
+      <label className="rp-field">Revenue growth vs last year (%)<input type="number" step="0.5" value={rev} onChange={(e) => setRev(Number(e.target.value))} /></label>
+      <label className="rp-field">Cost growth vs last year (%)<input type="number" step="0.5" value={cost} onChange={(e) => setCost(Number(e.target.value))} /></label>
+      <button type="button" className="co-btn" disabled={!!busy || !view.qboConnected} onClick={() => onCreate(rev, cost)}>{busy === "create" ? "Pulling QuickBooks actuals…" : "Create plan"}</button>
+    </div>
+  </section>;
+}
+
+function VarCell({ c, money, pct, showPct }: { c: VarianceCell; money: (v: number | null) => string; pct: (v: number | null) => string; showPct?: boolean }) {
+  if (c.variance === null) return <td className="num fpa-muted">–</td>;
+  const cls = c.favorable === null ? "" : c.favorable ? "fpa-good" : "fpa-bad";
+  return <td className={`num ${cls}`}>{c.favorable === null ? "" : c.favorable ? "▲ " : "▼ "}{showPct ? pct(c.variancePct) : money(c.variance)}</td>;
+}
+
+function Bva({ view, money, pct }: { view: FpaView; money: (v: number | null) => string; pct: (v: number | null) => string }) {
+  const m = view.model!;
+  const [monthly, setMonthly] = useState(false);
+  const [detail, setDetail] = useState(false);
+  const rows = m.bva.filter(r => detail || r.kind === "total");
+  return <section>
+    <div className="fpa-sub"><h2>Budget vs actual{monthly ? ", variance by month" : ", year to date"}</h2>
+      <span><label className="rp-check"><input type="checkbox" checked={monthly} onChange={(e) => setMonthly(e.target.checked)} /> By month</label>
+        <label className="rp-check"><input type="checkbox" checked={detail} onChange={(e) => setDetail(e.target.checked)} /> Show accounts</label></span></div>
+    <p className="fpa-muted">▲ favorable · ▼ unfavorable. Revenue above budget and costs below budget are favorable. YTD covers {m.closedMonths} closed month{m.closedMonths === 1 ? "" : "s"}.</p>
+    <div className="fpa-scroll"><table className="rp-table fpa-table">
+      {monthly ? <><thead><tr><th></th>{m.months.map(x => <th key={x} className="num">{ml(x)}</th>)}</tr></thead>
+        <tbody>{rows.map(r => <tr key={r.key} className={r.kind === "total" ? "fpa-total" : ""}><td className={r.kind === "account" ? "fpa-indent" : ""}>{r.label}</td>
+          {r.months.map((c, i) => i < m.closedMonths ? <VarCell key={i} c={c} money={money} pct={pct} /> : <td key={i} className="num fpa-muted">{money(c.budget)}</td>)}</tr>)}</tbody></>
+      : <><thead><tr><th></th><th className="num">Actual YTD</th><th className="num">Budget YTD</th><th className="num">Variance</th><th className="num">Var %</th><th className="num">Full-year budget</th></tr></thead>
+        <tbody>{rows.map(r => <tr key={r.key} className={r.kind === "total" ? "fpa-total" : ""}><td className={r.kind === "account" ? "fpa-indent" : ""}>{r.label}</td>
+          <td className="num">{money(r.ytd.actual)}</td><td className="num">{money(r.ytd.budget)}</td><VarCell c={r.ytd} money={money} pct={pct} /><VarCell c={r.ytd} money={money} pct={pct} showPct /><td className="num">{money(r.fullYearBudget)}</td></tr>)}</tbody></>}
+    </table></div>
+    {monthly ? <p className="fpa-muted">Grey figures are budget for months that haven&apos;t closed yet.</p> : null}
+  </section>;
+}
+
+function BudgetGrid({ view, money, busy, onSave }: { view: FpaView; money: (v: number | null) => string; busy: string | null; onSave: (b: BudgetLine[]) => void }) {
+  const m = view.model!;
+  const initialLines = useMemo(() => {
+    const lines = view.plan!.budget.map(b => ({ ...b, amounts: [...b.amounts] }));
+    // Accounts with actuals but no budget line yet can be budgeted too.
+    for (const r of m.bva) if (r.kind === "account" && !lines.some(l => l.id === r.key) && r.category) lines.push({ id: r.key, name: r.label, category: r.category, amounts: Array(12).fill(0) });
+    return lines;
+  }, [view.plan, m.bva]);
+  const [lines, setLines] = useState<BudgetLine[]>(initialLines);
+  const [dirty, setDirty] = useState(false);
+  const set = (i: number, j: number, v: number) => { setLines(ls => ls.map((l, k) => (k === i ? { ...l, amounts: l.amounts.map((a, q) => (q === j ? v : a)) } : l))); setDirty(true); };
+  const scale = (i: number) => {
+    const p = window.prompt("Adjust every month of this line by what percent? (e.g. 5 or -10)", "5");
+    const n = p === null ? NaN : Number(p);
+    if (Number.isFinite(n)) { setLines(ls => ls.map((l, k) => (k === i ? { ...l, amounts: l.amounts.map(a => Math.round(a * (1 + n / 100) * 100) / 100) } : l))); setDirty(true); }
+  };
+  const cats = ["Income", "COGS", "Expenses", "OtherIncome", "OtherExpenses"];
+  return <section>
+    <div className="fpa-sub"><h2>Edit budget</h2>{view.canEdit ? <button type="button" className="co-btn co-btn-sm" disabled={!dirty || !!busy} onClick={() => onSave(lines)}>{busy === "budget" ? "Saving…" : dirty ? "Save budget" : "Saved"}</button> : null}</div>
+    <p className="fpa-muted">Type amounts per month. Use “%” on a row to scale the whole line.</p>
+    <div className="fpa-scroll"><table className="rp-table fpa-table fpa-grid">
+      <thead><tr><th></th>{m.months.map(x => <th key={x} className="num">{ml(x)}</th>)}<th className="num">Total</th><th></th></tr></thead>
+      <tbody>{cats.map(c => {
+        const idx = lines.map((l, i) => [l, i] as const).filter(([l]) => l.category === c);
+        if (!idx.length) return null;
+        return [<tr key={c} className="fpa-total"><td colSpan={15}>{CAT_LABEL[c]}</td></tr>,
+          ...idx.map(([l, i]) => <tr key={l.id}><td className="fpa-indent" title={l.name}>{l.name}</td>
+            {l.amounts.map((a, j) => <td key={j}><input type="number" step="1" value={a} disabled={!view.canEdit} aria-label={`${l.name} ${ml(m.months[j]!)}`} onChange={(e) => set(i, j, Number(e.target.value) || 0)} /></td>)}
+            <td className="num">{money(l.amounts.reduce((s, a) => s + a, 0))}</td>
+            <td>{view.canEdit ? <button type="button" className="rp-linkbtn" onClick={() => scale(i)}>%</button> : null}</td></tr>)];
+      })}</tbody>
+    </table></div>
+  </section>;
+}
+
+function ForecastPanel({ view, money, busy, onSave }: { view: FpaView; money: (v: number | null) => string; busy: string | null; onSave: (s: ScenarioKey, d: Drivers) => void }) {
+  const m = view.model!;
+  const [sel, setSel] = useState<ScenarioKey>("base");
+  const [draft, setDraft] = useState<Record<ScenarioKey, Drivers>>(() => JSON.parse(JSON.stringify(m.drivers)));
+  if (m.forecastNote) return <p className="co-copy">{m.forecastNote}</p>;
+  const fc = SCEN.filter(s => m.forecasts[s]);
+  const first = m.forecasts[fc[0]!]!;
+  const labels = first.months.map(x => ml(x.month));
+  const d = draft[sel];
+  const upd = (patch: Partial<Drivers>) => setDraft(x => ({ ...x, [sel]: { ...x[sel], ...patch } }));
+  const fmonth = first.months[0]!.month;
+  return <section>
+    <div className="fpa-sub"><h2>Forecast, next 12 months</h2><span className="fpa-muted">From {ml(fmonth)}, built on the last 3 closed months.</span></div>
+    <table className="rp-table fpa-table"><thead><tr><th></th>{fc.map(s => <th key={s} className="num">{SLABEL[s]}</th>)}</tr></thead><tbody>
+      <tr><td>Revenue</td>{fc.map(s => <td key={s} className="num">{money(m.forecasts[s]!.totals.revenue)}</td>)}</tr>
+      <tr><td>Gross profit</td>{fc.map(s => <td key={s} className="num">{money(m.forecasts[s]!.totals.grossProfit)}</td>)}</tr>
+      <tr><td>Operating expenses</td>{fc.map(s => <td key={s} className="num">{money(m.forecasts[s]!.totals.opex)}</td>)}</tr>
+      <tr className="fpa-total"><td>Net income</td>{fc.map(s => <td key={s} className="num">{money(m.forecasts[s]!.totals.netIncome)}</td>)}</tr>
+      <tr><td>Ending cash</td>{fc.map(s => <td key={s} className="num">{money(m.forecasts[s]!.endingCash)}</td>)}</tr>
+      <tr><td>Cash runway</td>{fc.map(s => { const r = m.forecasts[s]!.runwayMonths; return <td key={s} className={`num ${r !== null && r < 6 ? "fpa-bad" : ""}`}>{r === null ? "12+ months" : `${r} months`}</td>; })}</tr>
+    </tbody></table>
+    <div className="fpa-charts">
+      <LineChart title="Cash balance by scenario" labels={labels} currency={m.currency} series={fc.map(s => ({ name: SLABEL[s], values: m.forecasts[s]!.months.map(x => x.cash) }))} />
+      <LineChart title="Revenue by scenario" labels={labels} currency={m.currency} series={fc.map(s => ({ name: SLABEL[s], values: m.forecasts[s]!.months.map(x => x.revenue) }))} />
+    </div>
+    <h2>Assumptions</h2>
+    <div className="pt-tabs">{SCEN.map(s => <button key={s} className={sel === s ? "is-on" : ""} onClick={() => setSel(s)}>{SLABEL[s]}</button>)}</div>
+    <div className="pt-card fpa-drivers">
+      <div className="rp-form">
+        <label className="rp-field">Revenue growth per month (%)<input type="number" step="0.5" value={d.revenueGrowthPct} onChange={(e) => upd({ revenueGrowthPct: Number(e.target.value) || 0 })} /></label>
+        <label className="rp-field">Gross margin (%) <small>blank = recent {m.forecasts[sel]?.base.grossMarginPct.toFixed(1)}%</small><input type="number" step="0.5" value={d.grossMarginPct ?? ""} onChange={(e) => upd({ grossMarginPct: e.target.value === "" ? null : Number(e.target.value) })} /></label>
+        <label className="rp-field">Expense growth per month (%)<input type="number" step="0.5" value={d.opexGrowthPct} onChange={(e) => upd({ opexGrowthPct: Number(e.target.value) || 0 })} /></label>
+        <label className="rp-field">Days to collect (DSO) <small>blank = {m.forecasts[sel]?.base.dsoDays.toFixed(0)}</small><input type="number" value={d.dsoDays ?? ""} onChange={(e) => upd({ dsoDays: e.target.value === "" ? null : Number(e.target.value) })} /></label>
+        <label className="rp-field">Days to pay (DPO) <small>blank = {m.forecasts[sel]?.base.dpoDays.toFixed(0)}</small><input type="number" value={d.dpoDays ?? ""} onChange={(e) => upd({ dpoDays: e.target.value === "" ? null : Number(e.target.value) })} /></label>
+      </div>
+      <ItemList title="New hires (monthly cost from the start month)" items={d.hires.map(h => ({ month: h.month, amount: h.monthlyCost, label: h.label }))} firstMonth={fmonth}
+        onChange={(items) => upd({ hires: items.map(i => ({ month: i.month, monthlyCost: i.amount, label: i.label })) })} amountLabel="Monthly cost" />
+      <ItemList title="One-off cash items (+ in, − out: loans, equipment, owner draws, tax payments)" items={d.cashItems} firstMonth={fmonth}
+        onChange={(items) => upd({ cashItems: items })} amountLabel="Amount" />
+      {view.canEdit ? <button type="button" className="co-btn" disabled={!!busy} onClick={() => onSave(sel, draft[sel])}>{busy === `s-${sel}` ? "Recalculating…" : `Save ${SLABEL[sel]} scenario`}</button> : null}
+    </div>
+    <h2>{SLABEL[sel]} scenario by month</h2>
+    {m.forecasts[sel] ? <div className="fpa-scroll"><table className="rp-table fpa-table">
+      <thead><tr><th></th>{m.forecasts[sel]!.months.map(x => <th key={x.month} className="num">{ml(x.month)}</th>)}</tr></thead>
+      <tbody>{([["Revenue", "revenue"], ["Gross profit", "grossProfit"], ["Operating expenses", "opex"], ["Net income", "netIncome"], ["Accounts receivable", "ar"], ["Accounts payable", "ap"], ["Cash", "cash"]] as const).map(([l, k]) =>
+        <tr key={k} className={k === "netIncome" || k === "cash" ? "fpa-total" : ""}><td>{l}</td>{m.forecasts[sel]!.months.map(x => <td key={x.month} className={`num ${k === "cash" && x.cash < 0 ? "fpa-bad" : ""}`}>{money(x[k])}</td>)}</tr>)}</tbody>
+    </table></div> : null}
+  </section>;
+}
+
+function ItemList({ title, items, firstMonth, onChange, amountLabel }: { title: string; items: { month: string; amount: number; label: string }[]; firstMonth: string;
+  onChange: (i: { month: string; amount: number; label: string }[]) => void; amountLabel: string }) {
+  return <div className="fpa-items"><div className="fpa-items-title">{title}</div>
+    {items.map((it, i) => <div className="fpa-item" key={i}>
+      <input type="month" value={it.month} onChange={(e) => onChange(items.map((x, k) => (k === i ? { ...x, month: e.target.value } : x)))} aria-label="Month" />
+      <input type="number" value={it.amount} onChange={(e) => onChange(items.map((x, k) => (k === i ? { ...x, amount: Number(e.target.value) || 0 } : x)))} aria-label={amountLabel} />
+      <input type="text" value={it.label} maxLength={100} placeholder="Description" onChange={(e) => onChange(items.map((x, k) => (k === i ? { ...x, label: e.target.value } : x)))} aria-label="Description" />
+      <button type="button" className="rp-linkbtn" onClick={() => onChange(items.filter((_, k) => k !== i))}>Remove</button>
+    </div>)}
+    <button type="button" className="rp-linkbtn" onClick={() => onChange([...items, { month: firstMonth, amount: 0, label: "" }])}>+ Add</button>
+  </div>;
+}
+
+function PublishPanel({ view, busy, onPublish, onUnpublish }: { view: FpaView; busy: string | null; onPublish: (c: string) => void; onUnpublish: () => void }) {
+  const [note, setNote] = useState(view.published?.commentary ?? "");
+  const live = view.published?.fiscalYear === view.fiscalYear;
+  return <section className="pt-card fpa-publish">
+    <h2>Client dashboard</h2>
+    <p className="co-copy">{live ? `Published ${new Date(view.published!.publishedAt).toLocaleString()}. Clients see budget vs actual and the three scenarios (not your detailed assumptions). Publishing again updates it.`
+      : view.published ? "Another fiscal year's plan is currently on the client dashboard. Publishing replaces it." : "Not published. Clients see the budget-vs-actual summary and scenario results once you publish."}</p>
+    <textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={5000} rows={3} placeholder="Optional note for the client about the plan" />
+    <div className="fpa-row"><button type="button" className="co-btn co-btn-sm" disabled={!!busy} onClick={() => onPublish(note)}>{busy === "publish" ? "Publishing…" : live ? "Update on dashboard" : "Publish to client dashboard"}</button>
+      {live ? <button type="button" className="co-btn co-btn-sm co-btn-quiet" disabled={!!busy} onClick={onUnpublish}>Unpublish</button> : null}
+      <a className="fpa-link" href={`/portal/${view.company.id}`} target="_blank" rel="noopener noreferrer">Preview client dashboard</a></div>
+  </section>;
+}
