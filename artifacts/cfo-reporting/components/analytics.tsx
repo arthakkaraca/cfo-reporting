@@ -9,7 +9,7 @@ import "./analytics.css";
 type Data = NonNullable<AnalyticsView["data"]>;
 type Drill = Data["revenueAccounts"];
 const ml = (m: string) => `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(m.slice(5, 7)) - 1]} ${m.slice(2, 4)}`;
-const TABS = [["overview", "Overview"], ["trends", "Trends & ratios"], ["revenue", "Revenue"], ["expenses", "Expenses"], ["benchmarks", "Benchmarks"]] as const;
+const TABS = [["overview", "Overview"], ["trends", "Trends & ratios"], ["revenue", "Revenue"], ["expenses", "Expenses"], ["benchmarks", "Benchmarks"], ["report", "PDF report"]] as const;
 type Tab = (typeof TABS)[number][0];
 
 export default function Analytics({ initial }: { initial: AnalyticsView }) {
@@ -71,6 +71,7 @@ export default function Analytics({ initial }: { initial: AnalyticsView }) {
         <DrillTable title="Spend by vendor" rows={d.vendors} money={money} pct={pct} empty="QuickBooks didn't return an expenses-by-vendor report for this company." costs />
       </> : null}
       {tab === "benchmarks" ? <Benchmarks view={view} busy={busy} act={act} /> : null}
+      {tab === "report" ? <ReportTab view={view} d={d} /> : null}
     </>}
   </main>;
 }
@@ -224,5 +225,55 @@ function Benchmarks({ view, busy, act }: { view: AnalyticsView; busy: string | n
         <button type="button" className="co-btn co-btn-sm co-btn-quiet" onClick={() => setEditing(null)}>Cancel</button>
         {editing.id ? <button type="button" className="co-btn co-btn-sm co-btn-quiet" onClick={async () => { if (window.confirm("Delete this benchmark set for every company using it?")) { await act({ action: "deleteSet", id: editing.id }, "bench"); setEditing(null); } }}>Delete set</button> : null}</div>
     </div> : null}
+  </section>;
+}
+
+type Draft = { summary: string; narrative: Record<string, string>; excluded: number[] };
+function ReportTab({ view, d }: { view: AnalyticsView; d: Data }) {
+  const storeKey = `cfo-analytics-report:${view.company.id}:${d.lastClosedMonth}`;
+  const fresh = (): Draft => ({ summary: "", narrative: Object.fromEntries(d.narrative.map(n => [n.key, n.text])), excluded: [] });
+  const [draft, setDraft] = useState<Draft>(fresh);
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Drafts are kept in this browser only (per company and month) so you can come back to them.
+  useEffect(() => {
+    try { const raw = window.localStorage.getItem(storeKey); if (raw) { const v = JSON.parse(raw) as Draft; if (v && typeof v.summary === "string" && v.narrative) setDraft({ ...fresh(), ...v }); } } catch { /* storage unavailable */ }
+    setLoaded(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storeKey]);
+  useEffect(() => { if (!loaded) return; try { window.localStorage.setItem(storeKey, JSON.stringify(draft)); } catch { /* storage unavailable */ } }, [draft, loaded, storeKey]);
+  const alerts = d.health.alerts;
+  async function download() {
+    setBusy(true); setError(null);
+    try {
+      const res = await fetch(`/api/companies/${encodeURIComponent(view.company.id)}/analytics/pdf`, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ summary: draft.summary, alerts: alerts.map((_, i) => i).filter(i => !draft.excluded.includes(i)),
+          narrative: d.narrative.map(n => ({ key: n.key, text: draft.narrative[n.key] ?? "" })) }) });
+      if (!res.ok) { const j = await res.json().catch(() => null) as { error?: string } | null; setError(j?.error ?? `The PDF could not be created (${res.status}).`); return; }
+      const blob = await res.blob();
+      const name = /filename\*=UTF-8''([^;]+)/.exec(res.headers.get("content-disposition") ?? "")?.[1];
+      const url = URL.createObjectURL(blob), a = document.createElement("a");
+      a.href = url; a.download = name ? decodeURIComponent(name) : "Executive analytics.pdf"; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch { setError("The PDF could not be created. Please try again."); }
+    finally { setBusy(false); }
+  }
+  return <section className="an-report">
+    <p className="co-copy">A branded PDF for {view.company.name}: executive summary, health score, key figures, month and year-to-date results with the narrative below, alerts, trends, ratios, and revenue and expense detail. Benchmarks are not included. Download it and email it to your client.</p>
+    <label className="rp-field an-wide">Executive summary (page 1; leave blank to skip)
+      <textarea rows={5} maxLength={6000} value={draft.summary} onChange={(e) => setDraft({ ...draft, summary: e.target.value })} placeholder="Two or three sentences on the month: what went well, what needs attention, and what you recommend." /></label>
+    <div className="fpa-sub"><h2>Results narrative</h2>
+      <button type="button" className="co-btn co-btn-sm co-btn-quiet" onClick={() => { if (window.confirm("Replace the narrative with a fresh draft from the figures? Your edits to it will be lost.")) setDraft({ ...draft, narrative: fresh().narrative }); }}>Redraft from figures</button></div>
+    <p className="fpa-muted">Drafted from QuickBooks: {ml(d.lastClosedMonth)} vs the same month last year, and year to date vs the same months last year. Edit freely; clear a box to leave that section out. Your edits are saved in this browser.</p>
+    {d.narrative.map(n => <label key={n.key} className="rp-field an-wide">{n.title}
+      <textarea rows={4} maxLength={4000} value={draft.narrative[n.key] ?? ""} onChange={(e) => setDraft({ ...draft, narrative: { ...draft.narrative, [n.key]: e.target.value } })} /></label>)}
+    <h2>Alerts to include</h2>
+    {alerts.length ? <ul className="an-pick">{alerts.map((a, i) => <li key={i}><label><input type="checkbox" checked={!draft.excluded.includes(i)}
+      onChange={(e) => setDraft({ ...draft, excluded: e.target.checked ? draft.excluded.filter(x => x !== i) : [...draft.excluded, i] })} /> <strong>{a.title}</strong> <span className="fpa-muted">{a.detail}</span></label></li>)}</ul>
+      : <p className="fpa-muted">No alerts this period.</p>}
+    {error ? <div className="co-notice is-error" role="alert">{error}</div> : null}
+    <div className="fpa-row"><button type="button" className="co-btn" disabled={busy} onClick={download}>{busy ? "Creating PDF…" : "Download PDF"}</button>
+      <span className="fpa-muted">Uses the analytics as of {view.refreshedAt ? new Date(view.refreshedAt).toLocaleString() : "the last refresh"}. Refresh first if the books changed.</span></div>
   </section>;
 }

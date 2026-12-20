@@ -27,3 +27,8 @@
 .an-spikes { margin-top: 16px; } .an-spikes h2 { margin-top: 0; } .an-spikes ul { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.7; }
 .an-bench-edit { margin-top: 16px; display: grid; gap: 10px; } .an-bench-edit h3 { margin: 0; }
 .an-num { width: 110px; padding: 4px 6px; border: 1px solid #c9d0d9; border-radius: 4px; font: inherit; font-size: .8rem; text-align: right; }
+.an-report { margin-top: 18px; display: grid; gap: 12px; }
+.an-wide { display: grid; gap: 4px; font-weight: 600; font-size: 13px; }
+.an-wide textarea { width: 100%; padding: 8px 10px; border: 1px solid #c9d0d9; border-radius: 6px; font: inherit; font-weight: 400; font-size: 13px; line-height: 1.5; resize: vertical; }
+.an-pick { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 13px; }
+.an-pick label { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }

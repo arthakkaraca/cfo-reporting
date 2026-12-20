@@ -1,5 +1,11 @@
 import "server-only";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
+import { db, organizationsTable } from "@workspace/db";
+import { buildAnalyticsPdf, pdfFilename } from "./pdf";
+import { draftNarrative, pnlSummary } from "./narrative";
 import { AccessError, requireCompany, requireConnectionManager, type Tenant } from "../access";
 import { AccountingError } from "../accounting/errors";
 import { QboRefreshRevokedError } from "../qbo/oauth";
@@ -108,6 +114,7 @@ export type AnalyticsView = {
     customers: ReturnType<typeof partyDrill>; products: ReturnType<typeof partyDrill>; vendors: ReturnType<typeof partyDrill>;
     spikes: ReturnType<typeof expenseSpikes>; arAging: AnalyticsSnapshot["arAging"];
     benchmarks: ReturnType<typeof compareBenchmarks>;
+    pnl: ReturnType<typeof pnlSummary>; narrative: ReturnType<typeof draftNarrative>;
   };
   benchmarkSets: BenchmarkSet[]; benchmarkSetId: string | null;
   metricsMeta: typeof BENCHMARK_METRICS;
@@ -127,7 +134,7 @@ export async function getAnalyticsView(tenant: Tenant, companyId: string): Promi
       metrics: monthlyMetrics(s), ttm: ttmTotals(s), priorTtm: ttmTotals(s, s.months.length - 13), health: health(s, bench),
       revenueAccounts: accountDrill(s, ["Income"]), expenseAccounts: accountDrill(s, ["COGS", "Expenses"]),
       customers: partyDrill(s.customers), products: partyDrill(s.products), vendors: partyDrill(s.vendors),
-      spikes: expenseSpikes(s), arAging: s.arAging, benchmarks: bench };
+      spikes: expenseSpikes(s), arAging: s.arAging, benchmarks: bench, pnl: pnlSummary(s), narrative: draftNarrative(s) };
   }
   return { company: { id: company.id, name: company.name }, canEdit: tenant.role !== "MEMBER", qboConnected: !!identity,
     refreshedAt: snap.refreshedAt, stale, lastError: snap.lastError, data, benchmarkSets: sets, benchmarkSetId: set?.id ?? null, metricsMeta: BENCHMARK_METRICS };
@@ -169,4 +176,22 @@ export async function analyticsAction(tenant: Tenant, companyId: string, raw: un
     if (e instanceof Error && e.message === "benchmark_missing") throw new AccountingError(409, "benchmark_missing", "That benchmark set no longer exists.");
     throw e;
   }
+}
+
+// ---- Branded PDF report (any firm member may download) ----
+const pdfRequest = z.object({ summary: z.string().max(6000).default(""), alerts: z.array(z.number().int().min(0).max(200)).max(200).nullable().default(null),
+  narrative: z.array(z.object({ key: z.enum(["revenue", "cogs", "opex", "operatingIncome", "other", "netIncome"]), text: z.string().max(4000) }).strict()).max(6).default([]) }).strict();
+export async function analyticsPdf(tenant: Tenant, companyId: string, raw: unknown): Promise<{ bytes: Uint8Array; filename: string }> {
+  const parsed = pdfRequest.safeParse(raw);
+  if (!parsed.success) throw new AccountingError(400, "invalid_pdf_request", "The report options are not valid.");
+  const view = await getAnalyticsView(tenant, companyId);
+  if (!view.data) throw new AccountingError(409, "analytics_not_loaded", "Refresh analytics from QuickBooks before creating the PDF.");
+  const [org] = await db.select({ name: organizationsTable.name }).from(organizationsTable).where(eq(organizationsTable.id, tenant.organizationId));
+  let logo: { bytes: Uint8Array; type: "png" | "jpg" } | null = null;
+  for (const [name, type] of [["logo.png", "png"], ["logo.jpg", "jpg"]] as const) {
+    try { logo = { bytes: new Uint8Array(await readFile(path.join(process.cwd(), "public", "brand", name))), type }; break; } catch { /* try next */ }
+  }
+  const bytes = await buildAnalyticsPdf({ firmName: org?.name ?? "Your accountant", companyName: view.company.name, data: view.data, logo,
+    summary: parsed.data.summary, alertIndexes: parsed.data.alerts, narrative: parsed.data.narrative, preparedOn: new Date() });
+  return { bytes, filename: pdfFilename(view.company.name, view.data.lastClosedMonth) };
 }
