@@ -5,14 +5,14 @@ import ReportingCompanySelector from "./reporting-company-selector";
 import { useWorkspace, type WorkspaceKey } from "./workspace-context";
 import "./workspace-overview.css";
 
-const SOON = ["Cash Flow", "Budget and Variance"];
+const SOON: string[] = []; // Cash flow (Report Packs) and budget vs variance (FP&A) have shipped.
 
 export function WorkspaceLanding() {
   const { selectedCompany } = useWorkspace();
   const cards = [
     { key: "accounting", title: "Accounting", text: "Companies, QuickBooks synchronization and the chart of accounts that feeds everything else." },
     { key: "reporting", title: "Reporting", text: "Map accounts to reporting lines and review the Management P&L for each company." },
-    { key: "analytics", title: "Analytics", text: "Executive dashboards, KPIs and forecasting. Coming soon." },
+    { key: "analytics", title: "Analytics", text: "Health score, alerts, 24-month trends and ratios, revenue and expense drill-downs, and benchmarks for each client." },
   ];
   return <div className="wo-page">
     <p className="wo-eyebrow">CFO workspace</p>
@@ -50,12 +50,15 @@ export function WorkspaceOverview({ workspace }: { workspace: WorkspaceKey }) {
       <Link href={featureHref("reporting")} className="wo-card" data-testid="link-reporting-setup"><h2>Reporting Setup / Account Mapping</h2><p>Map chart of accounts entries to reporting lines.</p><span className="wo-open">Open Setup <span aria-hidden="true">&rarr;</span></span></Link>
     </div>
     <Suspense fallback={<div className="rcs-panel rcs-skeleton" aria-hidden="true" />}><ReportingCompanySelector /></Suspense>
-    <h3 className="wo-sub">On the roadmap</h3>
-    <ul className="wo-soon">{SOON.map((s) => <li key={s}><span>{s}</span><em>Coming Soon</em></li>)}</ul>
+    {SOON.length ? <><h3 className="wo-sub">On the roadmap</h3>
+    <ul className="wo-soon">{SOON.map((s) => <li key={s}><span>{s}</span><em>Coming Soon</em></li>)}</ul></> : null}
   </div>;
   return <div className="wo-page">
-    <p className="wo-eyebrow">Analytics</p><h1 className="wo-title">Analytics <em className="wo-badge">Coming Soon</em></h1>
-    <p className="wo-lede">Planned for a later release.</p>
-    <ul className="wo-soon">{["Executive dashboards", "Financial KPIs", "Trends", "Forecasting", "Scenario analysis"].map((s) => <li key={s}><span>{s}</span><em>Coming Soon</em></li>)}</ul>
+    <p className="wo-eyebrow">Analytics</p><h1 className="wo-title">Analytics workspace</h1>
+    <p className="wo-lede">Currently: {co}.</p>
+    <div className="wo-grid">
+      <Link href={featureHref("analytics")} className="wo-card" data-testid="link-analytics-exec"><h2>Executive analytics</h2><p>Health score and alerts, 24-month trends and ratios, revenue and expense drill-downs by account, customer, product and vendor, and industry benchmarks.</p><span className="wo-open">Open analytics <span aria-hidden="true">&rarr;</span></span></Link>
+      <Link href={featureHref("fpa")} className="wo-card" data-testid="link-analytics-fpa"><h2>Forecasting &amp; scenarios</h2><p>Budget vs actual, account-level forecasts, scenarios and projected cash flow (FP&amp;A).</p><span className="wo-open">Open FP&amp;A <span aria-hidden="true">&rarr;</span></span></Link>
+    </div>
   </div>;
 }

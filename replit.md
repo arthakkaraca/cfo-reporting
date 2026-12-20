@@ -163,7 +163,17 @@ Reporting → **FP&A** (`/fpa`, `/companies/[companyId]/fpa?year=YYYY`). One pla
 - **Publish**: a client-facing summary (budget vs actual + scenario results, no detailed assumptions) appears on the client dashboard; one published plan per company.
 Code: `lib/fpa/engine.ts` (pure), `lib/fpa/output.ts` (model, Sheet tabs, client payload), `lib/fpa/store.ts`, `lib/fpa/service.ts`; tests `lib/fpa/engine.test.ts`, `lib/fpa/output.test.ts` (bundle with esbuild and run with node, like the report-pack test). Tables `fpa_plans`, `fpa_publications` are additive and created on first use.
 
+## Executive analytics (firm-only)
+
+Reporting → **Executive analytics** (`/analytics`, `/companies/[companyId]/analytics`). One client deep-dive per company, firm staff only (clients never see it).
+- Data: `lib/analytics/service.ts` pulls 24 closed months from QBO (P&L by month, Balance Sheet by month, AR aging, Sales by Customer/Product, Expenses by Vendor — the last three optional) into `analytics_snapshots` (JSON). `lib/analytics/engine.ts` is pure: monthly metrics (margins, YoY, TTM, cash, current/quick ratio, DSO/DPO/DIO/CCC, debt-to-equity), revenue/expense drill-down, expense spikes, benchmark comparison and the weighted health score (profitability 25, growth 20, liquidity 20, cash runway 20, collections 15) with alerts.
+- Refresh: on demand (button), automatically when the page opens on data older than 20 hours, and nightly via `POST /api/cron/analytics` with `Authorization: Bearer $ANALYTICS_CRON_SECRET` (secret ≥ 24 chars; acts as each organization's owner; one refresh per company at a time).
+- Benchmarks: firm-entered peer sets (`analytics_benchmark_sets`, quartiles per metric, with source) assigned per company (`analytics_company_settings`). No benchmark figures are built in.
+- Tables are created on first use (`CREATE TABLE IF NOT EXISTS`, advisory lock). Test: `lib/analytics/engine.test.ts`.
+
 ## Runtime configuration
+
+- `ANALYTICS_CRON_SECRET` (secret, optional): enables the nightly analytics refresh endpoint.
 
 The app must run as a Node.js Next.js server in production; static export cannot serve the OAuth callback or status routes. Configure `QBO_CLIENT_ID`, `QBO_CLIENT_SECRET`, and `QBO_REDIRECT_URI` in the environment, with the redirect URI registered at Intuit matching `/api/qbo/callback`.
 

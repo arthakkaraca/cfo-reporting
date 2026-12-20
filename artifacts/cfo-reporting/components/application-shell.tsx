@@ -81,7 +81,7 @@ export default function ApplicationShell({ organizationName, companies, selectio
             {link("financial-statements", "Financial Statements", featureHref("financial-statements"), feature === "financial-statements" || path.startsWith("/financial-statements/"))}
             {link("fpa", "FP&A: Budget, Forecast & Scenarios", featureHref("fpa"), feature === "fpa")}
           </>}
-          {workspace === "analytics" && <div className="nav-soon" aria-disabled="true"><span>Executive dashboards</span><em>Coming Soon</em></div>}
+          {workspace === "analytics" && link("analytics", "Executive analytics", featureHref("analytics"), feature === "analytics")}
           {!workspace && path === "/dashboard" && <>
             {link("dashboard", "Dashboard", "/dashboard", path === "/dashboard")}
             {link("companies", "Companies", "/companies", false)}

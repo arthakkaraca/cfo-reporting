@@ -8,7 +8,7 @@ router = "path"
 
 [[services]]
 name = "web"
-paths = [ "/api/companies", "/api/qbo", "/api/google", "/" ]
+paths = [ "/api/companies", "/api/qbo", "/api/google", "/api/cron", "/" ]
 localPort = 24180
 
 [services.development]

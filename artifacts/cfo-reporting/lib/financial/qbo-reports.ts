@@ -113,7 +113,7 @@ export function parseProfitAndLoss(payload: unknown, period: Period, basis: Acco
 
 export async function qboFinancialReader(realmId: string, getToken: (rejected?: string) => Promise<string>) {
   let token = await getToken();
-  return async (resource: "preferences" | "reports/ProfitAndLoss" | "reports/BalanceSheet" | "reports/CashFlow" | "reports/AgedReceivables" | "reports/AgedPayables" | "reports/BudgetVsActuals", parameters: Record<string, string> = {}): Promise<unknown> => {
+  return async (resource: "preferences" | "reports/ProfitAndLoss" | "reports/BalanceSheet" | "reports/CashFlow" | "reports/AgedReceivables" | "reports/AgedPayables" | "reports/BudgetVsActuals" | "reports/CustomerSales" | "reports/ItemSales" | "reports/VendorExpenses", parameters: Record<string, string> = {}): Promise<unknown> => {
     const url = new URL(`/v3/company/${encodeURIComponent(realmId)}/${resource}`, qboApiBaseUrl());
     for (const [key, value] of Object.entries(parameters)) url.searchParams.set(key, value);
     url.searchParams.set("minorversion", "75");
