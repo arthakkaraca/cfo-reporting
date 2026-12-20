@@ -3,6 +3,8 @@ import { useMemo, useState } from "react";
 import type { FpaView } from "@/lib/fpa/service";
 import type { BudgetLine, Drivers, ScenarioKey, VarianceCell } from "@/lib/fpa/engine";
 import { LineChart } from "./mini-charts";
+import { BudgetEditor } from "./fpa-budget";
+import { TOTAL_LABEL, totalAllowed, type DetailLine, type TotalKey } from "@/lib/fpa/drivers";
 import { aggregate, buildColumns, type Column, type ColumnOptions } from "@/lib/fpa/columns";
 import "./fpa.css";
 
@@ -31,6 +33,14 @@ export default function Fpa({ initial }: { initial: FpaView }) {
       setView(out); if (out.message) setMessage(out.message); return true;
     } catch { setError("The request did not complete. Please try again."); return false; }
     finally { setBusy(null); }
+  }
+  async function seedVendors(accountId: string): Promise<DetailLine[] | string> {
+    try {
+      const res = await fetch(api, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "vendorSeed", fiscalYear: view.fiscalYear, accountId }) });
+      const out = await res.json().catch(() => null) as { vendorSeed?: { lines: DetailLine[] }; error?: string } | null;
+      if (!res.ok || !out) return out?.error ?? `QuickBooks could not be read (${res.status}).`;
+      return out.vendorSeed?.lines ?? [];
+    } catch { return "QuickBooks could not be read. Please try again."; }
   }
   async function changeYear(y: number) {
     const res = await fetch(`${api}?year=${y}`, { credentials: "include" });
@@ -68,7 +78,8 @@ export default function Fpa({ initial }: { initial: FpaView }) {
       {tab === "bva" ? <Bva view={view} money={money} pct={pct} /> : null}
       {tab === "budget" ? <>
         <ExcelBar view={view} busy={busy} onImported={(v) => { setView(v); setMessage(v.message ?? null); setError(null); }} onError={(e) => { setError(e); setMessage(null); }} setBusy={setBusy} />
-        <BudgetGrid key={view.plan.updatedAt} view={view} money={money} busy={busy} onSave={(budget) => act({ action: "saveBudget", fiscalYear: view.fiscalYear, budget }, "budget")} />
+        <BudgetEditor key={view.plan.updatedAt} view={view} money={money} busy={busy} onSave={(budget) => act({ action: "saveBudget", fiscalYear: view.fiscalYear, budget }, "budget")}
+          seedVendors={seedVendors} />
       </> : null}
       {tab === "forecast" ? <ForecastPanel key={view.plan.updatedAt} view={view} money={money} busy={busy} onSave={(scenario, drivers) => act({ action: "saveScenario", fiscalYear: view.fiscalYear, scenario, drivers }, `s-${scenario}`)}
         onRange={(from, to) => act({ action: "saveRange", fiscalYear: view.fiscalYear, from, to }, "range")} /> : null}
@@ -149,41 +160,6 @@ function Bva({ view, money, pct }: { view: FpaView; money: (v: number | null) =>
   </section>;
 }
 
-function BudgetGrid({ view, money, busy, onSave }: { view: FpaView; money: (v: number | null) => string; busy: string | null; onSave: (b: BudgetLine[]) => void }) {
-  const m = view.model!;
-  const initialLines = useMemo(() => {
-    const lines = view.plan!.budget.map(b => ({ ...b, amounts: [...b.amounts] }));
-    // Accounts with actuals but no budget line yet can be budgeted too.
-    for (const r of m.bva) if (r.kind === "account" && !lines.some(l => l.id === r.key) && r.category) lines.push({ id: r.key, name: r.label, category: r.category, amounts: Array(12).fill(0) });
-    return lines;
-  }, [view.plan, m.bva]);
-  const [lines, setLines] = useState<BudgetLine[]>(initialLines);
-  const [dirty, setDirty] = useState(false);
-  const set = (i: number, j: number, v: number) => { setLines(ls => ls.map((l, k) => (k === i ? { ...l, amounts: l.amounts.map((a, q) => (q === j ? v : a)) } : l))); setDirty(true); };
-  const scale = (i: number) => {
-    const p = window.prompt("Adjust every month of this line by what percent? (e.g. 5 or -10)", "5");
-    const n = p === null ? NaN : Number(p);
-    if (Number.isFinite(n)) { setLines(ls => ls.map((l, k) => (k === i ? { ...l, amounts: l.amounts.map(a => Math.round(a * (1 + n / 100) * 100) / 100) } : l))); setDirty(true); }
-  };
-  const cats = ["Income", "COGS", "Expenses", "OtherIncome", "OtherExpenses"];
-  return <section>
-    <div className="fpa-sub"><h2>Edit budget</h2>{view.canEdit ? <button type="button" className="co-btn co-btn-sm" disabled={!dirty || !!busy} onClick={() => onSave(lines)}>{busy === "budget" ? "Saving…" : dirty ? "Save budget" : "Saved"}</button> : null}</div>
-    <p className="fpa-muted">Type amounts per month. Use “%” on a row to scale the whole line.</p>
-    <div className="fpa-scroll"><table className="rp-table fpa-table fpa-grid fpa-firstcol">
-      <thead><tr><th></th>{m.months.map(x => <th key={x} className="num">{ml(x)}</th>)}<th className="num">Total</th><th></th></tr></thead>
-      <tbody>{cats.map(c => {
-        const idx = lines.map((l, i) => [l, i] as const).filter(([l]) => l.category === c);
-        if (!idx.length) return null;
-        return [<tr key={c} className="fpa-total"><td colSpan={15}>{CAT_LABEL[c]}</td></tr>,
-          ...idx.map(([l, i]) => <tr key={l.id}><td className="fpa-indent" title={l.name}>{l.name}</td>
-            {l.amounts.map((a, j) => <td key={j}><input type="number" step="1" value={a} disabled={!view.canEdit} aria-label={`${l.name} ${ml(m.months[j]!)}`} onChange={(e) => set(i, j, Number(e.target.value) || 0)} /></td>)}
-            <td className="num">{money(l.amounts.reduce((s, a) => s + a, 0))}</td>
-            <td>{view.canEdit ? <button type="button" className="rp-linkbtn" onClick={() => scale(i)}>%</button> : null}</td></tr>)];
-      })}</tbody>
-    </table></div>
-  </section>;
-}
-
 function ForecastPanel({ view, money, busy, onSave, onRange }: { view: FpaView; money: (v: number | null) => string; busy: string | null; onSave: (s: ScenarioKey, d: Drivers) => void; onRange: (from: string | null, to: string | null) => void }) {
   const m = view.model!;
   const [sel, setSel] = useState<ScenarioKey>("base");
@@ -235,6 +211,7 @@ function ForecastPanel({ view, money, busy, onSave, onRange }: { view: FpaView; 
         <label className="rp-field">Days to collect (DSO) <small>blank = {m.forecasts[sel]?.base.dsoDays.toFixed(0)}</small><input type="number" value={d.dsoDays ?? ""} onChange={(e) => upd({ dsoDays: e.target.value === "" ? null : Number(e.target.value) })} /></label>
         <label className="rp-field">Days to pay (DPO) <small>blank = {m.forecasts[sel]?.base.dpoDays.toFixed(0)}</small><input type="number" value={d.dpoDays ?? ""} onChange={(e) => upd({ dpoDays: e.target.value === "" ? null : Number(e.target.value) })} /></label>
       </div>
+      <Seasonality value={d.seasonality ?? { mode: "none" }} onChange={(v) => upd({ seasonality: v })} />
       <ItemList title="New hires (monthly cost from the start month)" items={d.hires.map(h => ({ month: h.month, amount: h.monthlyCost, label: h.label }))} firstMonth={fmonth}
         onChange={(items) => upd({ hires: items.map(i => ({ month: i.month, monthlyCost: i.amount, label: i.label })) })} amountLabel="Monthly cost" />
       <ItemList title="One-off cash items (+ in, − out): equipment purchases, loans and repayments, owner draws, tax payments" items={d.cashItems} firstMonth={fmonth} withKind
@@ -264,6 +241,7 @@ function AccountTable({ f, cols, accounts, money, overrides, canEdit, onChange }
   const setRule = (id: string, mode: string, value?: number) => {
     const next = { ...overrides };
     if (mode === "driver") delete next[id];
+    else if (mode === "ratio") next[id] = overrides[id]?.mode === "ratio" ? overrides[id] : { mode: "ratio", base: { kind: "total", total: f.lines.find(l => l.id === id)?.category === "Income" ? "opex" : "revenue" }, pct: 0, lagMonths: 0 };
     else if (mode === "growth") next[id] = { mode: "growth", pct: value ?? (overrides[id]?.mode === "growth" ? overrides[id].pct : 0) };
     else next[id] = { mode: "fixed", amount: value ?? (overrides[id]?.mode === "fixed" ? overrides[id].amount : 0) };
     onChange(next);
@@ -283,9 +261,10 @@ function AccountTable({ f, cols, accounts, money, overrides, canEdit, onChange }
           return <tr key={l.id}><th scope="row" className="fpa-stick fpa-indent" title={`Run-rate ${money(l.runRate)} / month`}>{l.name}</th>
             <td className="fpa-rule">{editable ? <span className="fpa-rulebox">
               <select value={o?.mode ?? "driver"} onChange={(e) => setRule(l.id, e.target.value)} aria-label={`Rule for ${l.name}`}>
-                <option value="driver">Scenario default</option><option value="growth">Own growth %/mo</option><option value="fixed">Fixed monthly amount</option></select>
+                <option value="driver">Scenario default</option><option value="growth">Own growth %/mo</option><option value="fixed">Fixed monthly amount</option><option value="ratio">% of account or total</option></select>
               {o?.mode === "growth" ? <input type="number" step="0.5" value={o.pct} onChange={(e) => setRule(l.id, "growth", Number(e.target.value) || 0)} aria-label="Growth % per month" /> : null}
               {o?.mode === "fixed" ? <input type="number" step="100" value={o.amount} onChange={(e) => setRule(l.id, "fixed", Number(e.target.value) || 0)} aria-label="Monthly amount" /> : null}
+              {o?.mode === "ratio" ? <RatioRule o={o} self={l} lines={f.lines} onChange={(r) => onChange({ ...overrides, [l.id]: r })} /> : null}
               {!o ? <span className="fpa-muted">{l.rule}</span> : null}</span> : <span className="fpa-muted">{l.rule}</span>}</td>
             {cells(l.values)}</tr>; })] : [];
       if (c === "Income") rows.push(sum("revenue", "Total revenue"));
@@ -359,4 +338,34 @@ function PublishPanel({ view, busy, onPublish, onUnpublish }: { view: FpaView; b
       {live ? <button type="button" className="co-btn co-btn-sm co-btn-quiet" disabled={!!busy} onClick={onUnpublish}>Unpublish</button> : null}
       <a className="fpa-link" href={`/portal/${view.company.id}`} target="_blank" rel="noopener noreferrer">Preview client dashboard</a></div>
   </section>;
+}
+
+type Ratio = Extract<Override, { mode: "ratio" }>;
+function RatioRule({ o, self, lines, onChange }: { o: Ratio; self: { id: string; category: string }; lines: { id: string; name: string; category: string }[]; onChange: (r: Ratio) => void }) {
+  const key = o.base.kind === "total" ? `t:${o.base.total}` : `a:${o.base.id}`;
+  return <>
+    <input type="number" step="0.1" value={o.pct} onChange={(e) => onChange({ ...o, pct: Number(e.target.value) || 0 })} aria-label="Percent" />% of
+    <select value={key} aria-label="Based on" onChange={(e) => { const v = e.target.value; onChange({ ...o, base: v.startsWith("t:") ? { kind: "total", total: v.slice(2) as TotalKey } : { kind: "account", id: v.slice(2) } }); }}>
+      {(Object.keys(TOTAL_LABEL) as TotalKey[]).filter(t => totalAllowed(self.category as "Income", t)).map(t => <option key={t} value={`t:${t}`}>{TOTAL_LABEL[t]}</option>)}
+      {lines.filter(l => l.id !== self.id && l.id !== "__hires").map(l => <option key={l.id} value={`a:${l.id}`}>{l.name}</option>)}
+    </select>
+    <select value={o.lagMonths} aria-label="Timing" onChange={(e) => onChange({ ...o, lagMonths: Number(e.target.value) })}>
+      <option value={0}>same month</option>{[1, 2, 3, 4, 5, 6].map(i => <option key={i} value={i}>{i} mo later</option>)}</select>
+  </>;
+}
+
+const CAL = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function Seasonality({ value, onChange }: { value: NonNullable<Drivers["seasonality"]>; onChange: (v: NonNullable<Drivers["seasonality"]>) => void }) {
+  const w = value.weights ?? Array(12).fill(Math.round(1000 / 12) / 10);
+  const tot = Math.round(w.reduce((a, b) => a + b, 0) * 10) / 10;
+  return <div className="fpa-items"><div className="fpa-items-title">Revenue seasonality</div>
+    <div className="rp-form">
+      <label className="rp-field">Shape revenue by month<select value={value.mode} onChange={(e) => onChange({ mode: e.target.value as "none" | "history" | "manual", weights: e.target.value === "manual" ? w : value.weights })}>
+        <option value="none">None: equal every month (run-rate)</option><option value="history">Like the last 12 months</option><option value="manual">Manual % per month</option></select></label>
+      <span className="fpa-muted">{value.mode === "history" ? "Each month follows its share of revenue over the last 12 closed months; cost of goods that follows revenue moves with it." : value.mode === "manual" ? "Share of the year's revenue per calendar month." : "Revenue grows smoothly from the recent run-rate."}</span>
+    </div>
+    {value.mode === "manual" ? <div className="fpa-scroll"><table className="rp-table fpa-table fpa-grid"><thead><tr>{CAL.map(c => <th key={c} className="num">{c}</th>)}<th className="num">Total</th></tr></thead>
+      <tbody><tr>{w.map((v, j) => <td key={j}><input type="number" step="0.1" min={0} value={v} aria-label={`${CAL[j]} %`} onChange={(e) => onChange({ ...value, weights: w.map((x, q) => (q === j ? Math.max(0, Number(e.target.value) || 0) : x)) })} /></td>)}
+        <td className={`num ${Math.abs(tot - 100) > 0.05 ? "fpa-bad" : ""}`}>{tot}%</td></tr></tbody></table></div> : null}
+  </div>;
 }

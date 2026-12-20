@@ -1,7 +1,7 @@
 // FP&A outputs: computed model, Google Sheet tabs, and the client-dashboard payload. Pure.
 import type { Cell, CellFormat, SheetRow, SheetTab } from "../report-packs/layout";
 import { budgetVsActual, CATEGORIES, CATEGORY_LABEL, defaultDrivers, fiscalMonths, forecast, monthLabel, SCENARIOS,
-  type BudgetLine, type BvaRow, type CashFlow, type Drivers, type Forecast, type ScenarioKey } from "./engine";
+  type AccountSeries, type BudgetLine, type BvaRow, type CashFlow, type Drivers, type Forecast, type ScenarioKey } from "./engine";
 import type { ActualsSnapshot } from "./store";
 
 export const runwayText = (f: Forecast) => (f.runwayMonths === null ? `beyond ${monthLabel(f.endMonth)}` : `${f.runwayMonths} months`);
@@ -9,6 +9,8 @@ export const SCENARIO_LABEL: Record<ScenarioKey, string> = { base: "Base", upsid
 export type Model = {
   fiscalYear: number; fyLabel: string; months: string[]; closedMonths: number; currency: string; basis: string;
   bva: BvaRow[]; forecasts: Partial<Record<ScenarioKey, Forecast>>; drivers: Record<ScenarioKey, Drivers>; forecastNote: string | null;
+  /** Last closed months by account, for ratio suggestions and seasonal spreads in the budget editor. */
+  history: { months: string[]; accounts: { id: string; category: AccountSeries["category"]; values: (number | null)[] }[] };
 };
 
 export function fyLabel(fiscalYear: number, fyStartMonth: number) {
@@ -16,25 +18,32 @@ export function fyLabel(fiscalYear: number, fyStartMonth: number) {
   return fyStartMonth === 1 ? `FY${fiscalYear}` : `FY${fiscalYear}–${String(fiscalYear + 1).slice(2)} (${monthLabel(m[0]!)} – ${monthLabel(m[11]!)})`;
 }
 
+/** Closed months across both fiscal years, oldest first, with each account's actuals aligned to them. */
+export function closedHistory(a: ActualsSnapshot): { months: string[]; accounts: AccountSeries[] } {
+  const slots = [...a.prior.months.map((m, i) => ({ m, i, src: a.prior })), ...a.current.months.map((m, i) => ({ m, i, src: a.current }))]
+    .filter(x => a.lastClosedMonth !== null && x.m <= a.lastClosedMonth);
+  const ids = new Map<string, { id: string; name: string; category: (typeof CATEGORIES)[number] }>();
+  for (const src of [a.prior, a.current]) for (const acc of src.accounts) ids.set(acc.id, { id: acc.id, name: acc.name, category: acc.category });
+  return { months: slots.map(x => x.m), accounts: [...ids.values()].map(meta => ({ ...meta, values: slots.map(x => x.src.accounts.find(acc => acc.id === meta.id)?.values[x.i] ?? null) })) };
+}
 export function buildModel(fiscalYear: number, fyStartMonth: number, budget: BudgetLine[], scenarios: Partial<Record<ScenarioKey, Drivers>>, a: ActualsSnapshot,
   range?: { from: string; to: string } | null): Model {
   const months = fiscalMonths(fiscalYear, fyStartMonth);
   const bva = budgetVsActual(budget, a.current, a.closedMonths);
-  // Chronological closed history across both fiscal years, ending at the last closed month.
-  // Closed months across both fiscal years, in order, with each account's actuals aligned to them.
-  const slots = [...a.prior.months.map((m, i) => ({ m, i, src: a.prior })), ...a.current.months.map((m, i) => ({ m, i, src: a.current }))]
-    .filter(x => a.lastClosedMonth !== null && x.m <= a.lastClosedMonth);
-  const historyMonths = slots.map(x => x.m);
-  const ids = new Map<string, { id: string; name: string; category: (typeof CATEGORIES)[number] }>();
-  for (const src of [a.prior, a.current]) for (const acc of src.accounts) ids.set(acc.id, { id: acc.id, name: acc.name, category: acc.category });
-  const historyAccounts = [...ids.values()].map(meta => ({ ...meta,
-    values: slots.map(x => x.src.accounts.find(acc => acc.id === meta.id)?.values[x.i] ?? null) }));
+  const { months: historyMonths, accounts: historyAccounts } = closedHistory(a);
   const drivers = Object.fromEntries(SCENARIOS.map(s => [s, scenarios[s] ?? defaultDrivers(s)])) as Record<ScenarioKey, Drivers>;
+  // Budget dependency rules drive the forecast too, unless a scenario sets its own rule for that account.
+  const withBudgetRules = (d: Drivers): Drivers => {
+    const ov = { ...(d.accountOverrides ?? {}) };
+    for (const b of budget) if (b.driver && !ov[b.id]) ov[b.id] = { mode: "ratio", base: b.driver.base, pct: b.driver.pct, lagMonths: b.driver.lagMonths, fromBudget: true };
+    return { ...d, accountOverrides: ov };
+  };
   const forecasts: Model["forecasts"] = {};
   let forecastNote: string | null = null;
-  if (historyMonths.length && a.balances) for (const s of SCENARIOS) forecasts[s] = forecast(historyMonths, historyAccounts, a.balances, drivers[s], range);
+  if (historyMonths.length && a.balances) for (const s of SCENARIOS) forecasts[s] = forecast(historyMonths, historyAccounts, a.balances, withBudgetRules(drivers[s]), range);
   else forecastNote = "A forecast needs at least one closed month of QuickBooks actuals and a balance sheet. Refresh actuals after the first month closes.";
-  return { fiscalYear, fyLabel: fyLabel(fiscalYear, fyStartMonth), months, closedMonths: a.closedMonths, currency: a.currency, basis: a.basis, bva, forecasts, drivers, forecastNote };
+  return { fiscalYear, fyLabel: fyLabel(fiscalYear, fyStartMonth), months, closedMonths: a.closedMonths, currency: a.currency, basis: a.basis, bva, forecasts, drivers, forecastNote,
+    history: { months: historyMonths, accounts: historyAccounts.map(x => ({ id: x.id, category: x.category, values: x.values })) } };
 }
 
 // ---------- Google Sheet tabs ----------

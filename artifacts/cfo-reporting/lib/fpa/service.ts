@@ -11,7 +11,9 @@ import { createQboReader, googleForCompany } from "../report-packs/service";
 import { createSpreadsheet, GoogleError, replaceSpreadsheet, shareFile } from "../report-packs/google";
 import { getGoogleConnection } from "../report-packs/store";
 import { addMonths, CATEGORIES, defaultDrivers, fiscalMonths, MAX_FORECAST_MONTHS, monthEnd, monthSpan, parsePnlByMonth, SCENARIOS, seedBudget, type MonthlyByAccount } from "./engine";
-import { buildModel, fpaPayload, fpaTabs, fyLabel, type Model } from "./output";
+import { buildModel, closedHistory, fpaPayload, fpaTabs, fyLabel, type Model } from "./output";
+import { historyWeights, priorYearFrom, resolveBudget, type DetailLine } from "./drivers";
+import { vendorLinesFromGl } from "./ledger";
 import { budgetTemplate, BudgetImportError, parseBudgetWorkbook } from "./excel";
 import { activeClientEmails, createPlan, getPlan, getPublication, listPlanYears, publishPlan, unpublishPlan, updatePlan, type ActualsSnapshot, type Plan } from "./store";
 
@@ -73,6 +75,26 @@ async function fetchActuals(tenant: Tenant, companyId: string, fiscalYear: numbe
 }
 
 const money = z.number().finite().min(-1e12).max(1e12);
+const pct = z.number().finite().min(-1000).max(1000);
+const lag = z.number().int().min(0).max(11);
+const fm = z.number().int().min(0).max(11); // fiscal month index
+const baseRef = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("account"), id: z.string().min(1).max(200) }).strict(),
+  z.object({ kind: z.literal("total"), total: z.enum(["revenue", "cogs", "grossProfit", "opex"]) }).strict(),
+]);
+const label = z.string().trim().max(120);
+const detail = z.discriminatedUnion("kind", [
+  z.object({ id: z.string().min(1).max(60), kind: z.enum(["vendor", "custom"]), label, amounts: z.array(money).length(12) }).strict(),
+  z.object({ id: z.string().min(1).max(60), kind: z.literal("units"), label, units: z.array(z.number().finite().min(-1e9).max(1e9)).length(12), rate: money }).strict(),
+  z.object({ id: z.string().min(1).max(60), kind: z.literal("payroll"), label, headcount: z.number().finite().min(0).max(10000), annualSalary: money,
+    startMonth: fm, endMonth: fm, raisePct: z.number().finite().min(-100).max(500), raiseMonth: fm.nullable(), burdenPct: z.number().finite().min(0).max(200) }).strict(),
+]);
+const budgetLine = z.object({ id: z.string().min(1).max(200), name: z.string().min(1).max(300), category: z.enum(CATEGORIES as [string, ...string[]]),
+  amounts: z.array(money).length(12),
+  driver: z.object({ base: baseRef, pct, lagMonths: lag }).strict().optional(),
+  details: z.array(detail).max(300).optional(),
+  spread: z.object({ annual: money, method: z.enum(["history", "manual", "equal"]), weights: z.array(z.number().finite().min(0).max(100)).length(12).optional() }).strict().optional(),
+}).strict();
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 const drivers = z.object({
   revenueGrowthPct: z.number().finite().min(-50).max(50), grossMarginPct: z.number().finite().min(-100).max(100).nullable(),
@@ -83,14 +105,16 @@ const drivers = z.object({
   accountOverrides: z.record(z.string().min(1).max(200), z.discriminatedUnion("mode", [
     z.object({ mode: z.literal("growth"), pct: z.number().finite().min(-50).max(100) }).strict(),
     z.object({ mode: z.literal("fixed"), amount: money }).strict(),
+    z.object({ mode: z.literal("ratio"), base: baseRef, pct: pct, lagMonths: lag }).strict(),
   ])).optional(),
+  seasonality: z.object({ mode: z.enum(["none", "history", "manual"]), weights: z.array(z.number().finite().min(0).max(100)).length(12).optional() }).strict().optional(),
 }).strict();
 const year = z.number().int().min(2000).max(2100);
 const action = z.discriminatedUnion("action", [
   z.object({ action: z.literal("create"), fiscalYear: year, revenueGrowthPct: z.number().finite().min(-90).max(500), costGrowthPct: z.number().finite().min(-90).max(500) }).strict(),
   z.object({ action: z.literal("refresh"), fiscalYear: year }).strict(),
-  z.object({ action: z.literal("saveBudget"), fiscalYear: year, budget: z.array(z.object({ id: z.string().min(1).max(200), name: z.string().min(1).max(300),
-    category: z.enum(CATEGORIES as [string, ...string[]]), amounts: z.array(money).length(12) }).strict()).max(2000) }).strict(),
+  z.object({ action: z.literal("saveBudget"), fiscalYear: year, budget: z.array(budgetLine).max(2000) }).strict(),
+  z.object({ action: z.literal("vendorSeed"), fiscalYear: year, accountId: z.string().min(1).max(200) }).strict(),
   z.object({ action: z.literal("saveScenario"), fiscalYear: year, scenario: z.enum(["base", "upside", "downside"]), drivers }).strict(),
   z.object({ action: z.literal("saveRange"), fiscalYear: year, from: month.nullable(), to: month.nullable() }).strict(),
   z.object({ action: z.literal("exportSheet"), fiscalYear: year, share: z.boolean().default(false) }).strict(),
@@ -98,7 +122,14 @@ const action = z.discriminatedUnion("action", [
   z.object({ action: z.literal("unpublish") }).strict(),
 ]);
 
-export async function fpaAction(tenant: Tenant, companyId: string, raw: unknown): Promise<FpaView & { message?: string }> {
+/** Recalculates driven, detailed and spread lines from the plan's actuals. */
+function resolvePlanBudget(plan: Pick<Plan, "fiscalYear" | "fyStartMonth" | "actuals">, budget: Plan["budget"]) {
+  const hist = plan.actuals ? closedHistory(plan.actuals) : null, months = fiscalMonths(plan.fiscalYear, plan.fyStartMonth);
+  return resolveBudget(budget, priorYearFrom(plan.actuals?.prior), id => historyWeights(hist, id, months));
+}
+const problemText = (p: { message: string }[]) => (p.length ? ` Check: ${p.slice(0, 3).map(x => x.message).join(" ")}${p.length > 3 ? ` (+${p.length - 3} more)` : ""}` : "");
+
+export async function fpaAction(tenant: Tenant, companyId: string, raw: unknown): Promise<FpaView & { message?: string; vendorSeed?: { accountId: string; lines: DetailLine[] } }> {
   requireConnectionManager(tenant);
   const company = await requireCompany(tenant, companyId);
   const parsed = action.safeParse(raw);
@@ -119,12 +150,22 @@ export async function fpaAction(tenant: Tenant, companyId: string, raw: unknown)
     if (!plan) throw new AccountingError(409, "plan_missing", "Create the plan for this fiscal year first.");
     if (input.action === "refresh") {
       const { snapshot } = await fetchActuals(tenant, companyId, plan.fiscalYear);
-      await updatePlan(plan.id, tenant.organizationId, { actuals: snapshot });
-      return { ...(await getFpaView(tenant, companyId, plan.fiscalYear)), message: "Actuals refreshed from QuickBooks." };
+      const hasRules = plan.budget.some(b => b.driver || b.details?.length || b.spread);
+      const re = hasRules ? resolvePlanBudget({ ...plan, actuals: snapshot }, plan.budget) : null;
+      await updatePlan(plan.id, tenant.organizationId, { actuals: snapshot, ...(re ? { budget: re.lines } : {}) });
+      return { ...(await getFpaView(tenant, companyId, plan.fiscalYear)), message: `Actuals refreshed from QuickBooks.${re ? " Budget lines calculated by rules were recalculated." : ""}` };
     }
     if (input.action === "saveBudget") {
-      await updatePlan(plan.id, tenant.organizationId, { budget: input.budget.map(b => ({ ...b, category: b.category as (typeof CATEGORIES)[number] })) });
-      return { ...(await getFpaView(tenant, companyId, plan.fiscalYear)), message: "Budget saved." };
+      const clean = input.budget.map(b => ({ ...b, category: b.category as (typeof CATEGORIES)[number],
+        details: b.details?.length ? b.details : undefined }));
+      const r = resolvePlanBudget(plan, clean);
+      await updatePlan(plan.id, tenant.organizationId, { budget: r.lines });
+      return { ...(await getFpaView(tenant, companyId, plan.fiscalYear)), message: `Budget saved.${problemText(r.problems)}` };
+    }
+    if (input.action === "vendorSeed") {
+      const lines = await vendorLinesFromLedger(tenant, companyId, plan, input.accountId);
+      return { ...(await getFpaView(tenant, companyId, plan.fiscalYear)), vendorSeed: { accountId: input.accountId, lines },
+        message: lines.length ? `Added ${lines.length} vendor line${lines.length === 1 ? "" : "s"} from last year's spend. Adjust them, then save the budget.` : "QuickBooks shows no spend on this account last year, so no vendor lines were added." };
     }
     if (input.action === "saveScenario") {
       await updatePlan(plan.id, tenant.organizationId, { scenarios: { ...plan.scenarios, [input.scenario]: input.drivers } });
@@ -194,15 +235,34 @@ export async function importBudgetFile(tenant: Tenant, companyId: string, fiscal
   const plan = await getPlan(tenant.organizationId, companyId, fiscalYear);
   if (!plan) throw new AccountingError(409, "plan_missing", "Create the plan for this fiscal year first.");
   try {
-    const { lines, skipped } = await parseBudgetWorkbook(file, fiscalMonths(plan.fiscalYear, plan.fyStartMonth), budgetUniverse(plan));
+    const parsedFile = await parseBudgetWorkbook(file, fiscalMonths(plan.fiscalYear, plan.fyStartMonth), budgetUniverse(plan));
+    // Lines calculated by rules (dependencies, detail lines, spreads) keep their rules; the file's amounts for them are ignored.
+    const ruled = plan.budget.filter(b => b.driver || b.details?.length || b.spread);
+    const merged = [...parsedFile.lines.filter(l => !ruled.some(r => r.id === l.id)), ...ruled];
+    const lines = resolvePlanBudget(plan, merged).lines, skipped = parsedFile.skipped;
     await updatePlan(plan.id, tenant.organizationId, { budget: lines });
     const total = (c: string) => lines.filter(l => l.category === c).reduce((s, l) => s + l.amounts.reduce((a, b) => a + b, 0), 0);
     const fmt = (v: number) => new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(v);
     return { ...(await getFpaView(tenant, companyId, plan.fiscalYear)),
       message: `Imported ${lines.length} budget line${lines.length === 1 ? "" : "s"} (revenue ${fmt(total("Income"))}, operating expenses ${fmt(total("Expenses"))}).` +
+        (ruled.length ? ` Kept the rules on ${ruled.length} calculated line${ruled.length === 1 ? "" : "s"}.` : "") +
         (skipped.length ? ` Skipped ${skipped.length}: ${skipped.slice(0, 5).join("; ")}${skipped.length > 5 ? "; …" : ""}.` : "") };
   } catch (e) {
     if (e instanceof BudgetImportError) throw new AccountingError(422, "budget_import", e.message);
     throw e;
   }
+}
+
+// ---- Vendor lines from last year's general ledger ----
+async function vendorLinesFromLedger(tenant: Tenant, companyId: string, plan: Plan, accountId: string): Promise<DetailLine[]> {
+  if (!/^\d+$/.test(accountId)) throw new AccountingError(400, "invalid_account", "Vendor lines can only be seeded for a QuickBooks account.");
+  const identity = await connectionIdentity(tenant, companyId);
+  if (!identity) throw new AccountingError(409, "qbo_not_connected", "Connect this company to QuickBooks first (Accounting → Companies).");
+  const read = await createQboReader(tenant, companyId, identity.realmId);
+  const prior = fiscalMonths(plan.fiscalYear - 1, plan.fyStartMonth);
+  const raw = await read("reports/GeneralLedger", { start_date: `${prior[0]}-01`, end_date: monthEnd(prior[11]!), account: accountId,
+    accounting_method: plan.actuals?.basis ?? "Accrual", columns: "tx_date,name,vend_name,subt_nat_amount" });
+  const r = vendorLinesFromGl(raw, prior);
+  if (!r) throw new ReportShapeError("General ledger columns missing");
+  return r;
 }

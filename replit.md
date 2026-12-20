@@ -163,6 +163,14 @@ Reporting → **FP&A** (`/fpa`, `/companies/[companyId]/fpa?year=YYYY`). One pla
 - **Publish**: a client-facing summary (budget vs actual + scenario results, no detailed assumptions) appears on the client dashboard; one published plan per company.
 Code: `lib/fpa/engine.ts` (pure), `lib/fpa/output.ts` (model, Sheet tabs, client payload), `lib/fpa/store.ts`, `lib/fpa/service.ts`; tests `lib/fpa/engine.test.ts`, `lib/fpa/output.test.ts` (bundle with esbuild and run with node, like the report-pack test). Tables `fpa_plans`, `fpa_publications` are additive and created on first use.
 
+### Driver-based budget (FP&A)
+- Budget lines (`fpa_plans.budget` jsonb, no schema change) can carry rules, resolved by `lib/fpa/drivers.ts` (`resolveBudget`); `amounts` always holds the resolved months. Precedence: `driver` → `details` → `spread` → typed amounts.
+  - `driver`: % of another account or of a total (revenue, COGS, gross profit, opex), with a month lag (lagged months at the start of the year use last year's actuals). A line can't use a total that includes its own category; cycles are reported.
+  - `details`: vendor lines (seeded from last fiscal year's General Ledger for that account via `vendorSeed`, parsed by `lib/fpa/ledger.ts`), units × rate, payroll by person or title (headcount, salary, start/end month, raise % and month, employer taxes & benefits %), free-form lines.
+  - `spread`: annual amount spread like the last 12 closed months (by calendar month), by manual monthly %, or evenly.
+- Budget dependency rules also drive every forecast scenario (as `ratio` account overrides marked "budget rule") unless a scenario sets its own rule for that account. Scenarios can also add ratio rules per account and revenue seasonality (none / last 12 months / manual % per calendar month).
+- Saving or refreshing actuals re-resolves rule lines. Excel import keeps rules on calculated lines and ignores the file's amounts for them. Test: `lib/fpa/drivers.test.ts`.
+
 ## Executive analytics (firm-only)
 
 Reporting → **Executive analytics** (`/analytics`, `/companies/[companyId]/analytics`). One client deep-dive per company, firm staff only (clients never see it).

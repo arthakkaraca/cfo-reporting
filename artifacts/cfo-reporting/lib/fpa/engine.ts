@@ -1,3 +1,4 @@
+import type { AccountDriver, BaseRef, DetailLine, Spread } from "./drivers";
 // FP&A calculation engine. Pure: no I/O, no server-only imports, fully unit-tested.
 // Money is plain numbers rounded to cents at the edges; FP&A is planning, not ledger arithmetic.
 
@@ -94,7 +95,8 @@ export function totalsFor(accounts: { category: Category; values: (number | null
 }
 
 // ---------- budget ----------
-export type BudgetLine = { id: string; name: string; category: Category; amounts: number[] };
+/** amounts are always the resolved monthly budget; driver / details (optional) say how they are calculated. */
+export type BudgetLine = { id: string; name: string; category: Category; amounts: number[]; driver?: AccountDriver; details?: DetailLine[]; spread?: Spread };
 /** Seeds a 12-month budget from last fiscal year's actuals, month by month, grown by category. */
 export function seedBudget(prior: MonthlyByAccount, growth: { revenuePct: number; costPct: number }): BudgetLine[] {
   return prior.accounts
@@ -165,7 +167,8 @@ export function budgetVsActual(budget: BudgetLine[], actuals: MonthlyByAccount, 
 
 // ---------- forecast & scenarios ----------
 export type CashItemKind = "investing" | "financing" | "other";
-export type AccountOverride = { mode: "growth"; pct: number } | { mode: "fixed"; amount: number };
+export type AccountOverride = { mode: "growth"; pct: number } | { mode: "fixed"; amount: number }
+  | { mode: "ratio"; base: BaseRef; pct: number; lagMonths: number; fromBudget?: boolean }; // % of another account or a total
 export type Drivers = {
   revenueGrowthPct: number;          // monthly growth applied to each revenue account's run-rate
   grossMarginPct: number | null;     // null = cost of goods follows revenue at its recent ratio
@@ -175,7 +178,21 @@ export type Drivers = {
   dsoDays: number | null;            // null = keep current
   dpoDays: number | null;
   accountOverrides?: Record<string, AccountOverride>; // per account: its own monthly growth %, or a fixed monthly amount
+  /** Revenue seasonality: none (flat run-rate), the last 12 closed months' pattern, or manual % of the year per calendar month (Jan..Dec). */
+  seasonality?: { mode: "none" | "history" | "manual"; weights?: number[] };
 };
+/** Seasonal index per calendar month (index 0 = January), averaging 1. Null = no seasonality. */
+export function seasonalIndex(mode: NonNullable<Drivers["seasonality"]>, historyMonths: string[], accounts: AccountSeries[]): number[] | null {
+  if (mode.mode === "manual") {
+    const w = mode.weights ?? [], tot = w.reduce((a, b) => a + Math.max(0, b), 0);
+    return w.length === 12 && tot > 0 ? w.map(x => (Math.max(0, x) / tot) * 12) : null;
+  }
+  if (mode.mode !== "history" || historyMonths.length < 12) return null;
+  const n = historyMonths.length, idx = Array(12).fill(0) as number[];
+  for (let i = n - 12; i < n; i++) idx[Number(historyMonths[i]!.slice(5, 7)) - 1] = Math.max(0, totalsFor(accounts, i).revenue);
+  const avg = idx.reduce((a, b) => a + b, 0) / 12;
+  return avg > 0 ? idx.map(v => v / avg) : null;
+}
 export type ScenarioKey = "base" | "upside" | "downside";
 export const SCENARIOS: ScenarioKey[] = ["base", "upside", "downside"];
 export function defaultDrivers(s: ScenarioKey): Drivers {
@@ -240,27 +257,39 @@ export function forecast(historyMonths: string[], accounts: AccountSeries[], bal
   // 1) Revenue and other non-COGS lines.
   const lines: ForecastLine[] = [];
   const active = accounts.filter(a => a.values.slice(from, n).some(v => v) || overrides[a.id]);
-  for (const a of active.filter(x => x.category !== "COGS")) {
-    const rr = round2(runRate(a)), o = overrides[a.id];
+  const isRatio = (id: string) => overrides[id]?.mode === "ratio";
+  const season = d.seasonality ? seasonalIndex(d.seasonality, historyMonths, accounts) : null;
+  const idxOf = (m: string) => (season ? season[Number(m.slice(5, 7)) - 1]! : 1);
+  // Revenue run-rate with the seasonal shape taken out (so growth applies to the underlying level).
+  const deseason = (a: AccountSeries) => {
+    if (!season) return runRate(a);
+    let sum = 0, cnt = 0;
+    for (let i = from; i < n; i++) { const ix = idxOf(historyMonths[i]!); if (ix > 0.05) { sum += (a.values[i] ?? 0) / ix; cnt++; } }
+    return cnt ? sum / cnt : runRate(a);
+  };
+  for (const a of active.filter(x => x.category !== "COGS" && !isRatio(x.id))) {
+    const rr = round2(runRate(a)), o = overrides[a.id] as Exclude<AccountOverride, { mode: "ratio" }> | undefined;
     const pct = a.category === "Income" ? d.revenueGrowthPct : a.category === "Expenses" ? d.opexGrowthPct : 0;
-    const values = fMonths.map((_, k) => (o?.mode === "fixed" ? round2(o.amount) : grow(rr, o?.mode === "growth" ? o.pct : pct, k)));
-    const rule = o?.mode === "fixed" ? "Fixed amount" : o?.mode === "growth" ? `Own growth ${pctLabel(o.pct)}` :
-      a.category === "Income" ? `Revenue growth ${pctLabel(pct)}` : a.category === "Expenses" ? `Expense growth ${pctLabel(pct)}` : "Flat at run-rate";
+    const seasonal = !!season && a.category === "Income" && o?.mode !== "fixed";
+    const level = seasonal ? deseason(a) : rr;
+    const values = fMonths.map((m, k) => (o?.mode === "fixed" ? round2(o.amount) : round2(grow(level, o?.mode === "growth" ? o.pct : pct, k) * (seasonal ? idxOf(m) : 1))));
+    const rule = (o?.mode === "fixed" ? "Fixed amount" : o?.mode === "growth" ? `Own growth ${pctLabel(o.pct)}` :
+      a.category === "Income" ? `Revenue growth ${pctLabel(pct)}` : a.category === "Expenses" ? `Expense growth ${pctLabel(pct)}` : "Flat at run-rate") + (seasonal ? ", seasonal" : "");
     lines.push({ id: a.id, name: a.name, category: a.category, runRate: rr, rule, values });
   }
   const revenueByMonth = fMonths.map((_, k) => lines.filter(l => l.category === "Income").reduce((s, l) => s + l.values[k]!, 0));
   // 2) Cost of goods: follows revenue at its recent ratio, or scaled to the target gross margin.
-  const cogsAccounts = active.filter(x => x.category === "COGS");
+  const cogsAccounts = active.filter(x => x.category === "COGS" && !isRatio(x.id));
   const flexible = cogsAccounts.filter(a => !overrides[a.id]);
   const flexBase = flexible.reduce((s, a) => s + runRate(a), 0);
   for (const a of cogsAccounts) {
-    const rr = round2(runRate(a)), o = overrides[a.id];
+    const rr = round2(runRate(a)), o = overrides[a.id] as Exclude<AccountOverride, { mode: "ratio" }> | undefined;
     let values: number[], rule: string;
     if (o) { values = fMonths.map((_, k) => (o.mode === "fixed" ? round2(o.amount) : grow(rr, o.pct, k))); rule = o.mode === "fixed" ? "Fixed amount" : `Own growth ${pctLabel(o.pct)}`; }
     else if (d.grossMarginPct !== null) {
       const share = flexBase ? runRate(a) / flexBase : 1 / Math.max(1, flexible.length);
       values = fMonths.map((_, k) => {
-        const fixedCogs = cogsAccounts.filter(x => overrides[x.id]).reduce((s, x) => { const ov = overrides[x.id]!; return s + (ov.mode === "fixed" ? ov.amount : runRate(x) * Math.pow(1 + ov.pct / 100, k + 1)); }, 0);
+        const fixedCogs = cogsAccounts.filter(x => overrides[x.id]).reduce((s, x) => { const ov = overrides[x.id]!; return s + (ov.mode === "fixed" ? ov.amount : ov.mode === "growth" ? runRate(x) * Math.pow(1 + ov.pct / 100, k + 1) : 0); }, 0);
         return round2(Math.max(0, revenueByMonth[k]! * (1 - d.grossMarginPct! / 100) - fixedCogs) * share);
       });
       rule = `Scaled to ${d.grossMarginPct}% gross margin`;
@@ -269,6 +298,48 @@ export function forecast(historyMonths: string[], accounts: AccountSeries[], bal
       rule = "Follows revenue";
     }
     lines.push({ id: a.id, name: a.name, category: "COGS", runRate: rr, rule, values });
+  }
+  // 2b) Ratio rules: % of another account or of a total, optionally lagged (lagged months before the forecast use actuals).
+  const ratioAccs = active.filter(x => isRatio(x.id));
+  const names = new Map(accounts.map(a => [a.id, a.name]));
+  const TOTALS: Record<string, { plus: Category[]; minus: Category[] }> = { revenue: { plus: ["Income"], minus: [] }, cogs: { plus: ["COGS"], minus: [] }, grossProfit: { plus: ["Income"], minus: ["COGS"] }, opex: { plus: ["Expenses"], minus: [] } };
+  const TOTAL_NAMES: Record<string, string> = { revenue: "total revenue", cogs: "total cost of goods sold", grossProfit: "gross profit", opex: "total operating expenses" };
+  const solved = new Map<string, number[] | null>(), visiting = new Set<string>();
+  const histValue = (b: BaseRef, i: number) => {
+    if (i < 0) return 0;
+    if (b.kind === "account") return accounts.find(x => x.id === b.id)?.values[i] ?? 0;
+    const t = totalsFor(accounts, i); return b.total === "revenue" ? t.revenue : b.total === "cogs" ? t.cogs : b.total === "grossProfit" ? t.grossProfit : t.opex;
+  };
+  const seriesFor = (id: string): number[] | null => lines.find(l => l.id === id)?.values ?? (ratioAccs.some(r => r.id === id) ? solveRatio(ratioAccs.find(r => r.id === id)!) : fMonths.map(() => 0));
+  function solveRatio(a: AccountSeries): number[] | null {
+    if (solved.has(a.id)) return solved.get(a.id)!;
+    if (visiting.has(a.id)) return null;
+    visiting.add(a.id);
+    const o = overrides[a.id] as Extract<AccountOverride, { mode: "ratio" }>;
+    let base: number[] | null;
+    if (o.base.kind === "account") base = seriesFor(o.base.id);
+    else {
+      const t = TOTALS[o.base.total]!;
+      if (t.plus.includes(a.category) || t.minus.includes(a.category)) base = null;
+      else {
+        base = fMonths.map(() => 0);
+        const members = [...lines.filter(l => t.plus.includes(l.category) || t.minus.includes(l.category)).map(l => ({ cat: l.category, v: l.values as number[] | null })),
+          ...ratioAccs.filter(r => r.id !== a.id && (t.plus.includes(r.category) || t.minus.includes(r.category))).map(r => ({ cat: r.category, v: solveRatio(r) }))];
+        for (const m of members) { if (!m.v) { base = null; break; } const sign = t.plus.includes(m.cat) ? 1 : -1; m.v.forEach((x, k) => { base![k]! += sign * x; }); }
+      }
+    }
+    visiting.delete(a.id);
+    const v = base ? fMonths.map((_, k) => round2((k - o.lagMonths >= 0 ? base![k - o.lagMonths]! : histValue(o.base, n + k - o.lagMonths)) * o.pct / 100)) : null;
+    solved.set(a.id, v);
+    return v;
+  }
+  for (const a of ratioAccs) {
+    const o = overrides[a.id] as Extract<AccountOverride, { mode: "ratio" }>, rr = round2(runRate(a));
+    const v = solveRatio(a);
+    const baseName = o.base.kind === "account" ? names.get(o.base.id) ?? "an account" : TOTAL_NAMES[o.base.total]!;
+    lines.push({ id: a.id, name: a.name, category: a.category, runRate: rr,
+      rule: v ? `${o.pct}% of ${baseName}${o.lagMonths ? `, ${o.lagMonths} mo later` : ""}${o.fromBudget ? " (budget rule)" : ""}` : "Circular rule: flat at run-rate",
+      values: v ?? fMonths.map(() => rr) });
   }
   // 3) New hires as their own expense line.
   if (d.hires.length) lines.push({ id: "__hires", name: "New hires", category: "Expenses", runRate: 0, rule: d.hires.map(h => `${h.label || "Hire"} from ${monthLabel(h.month)}`).join("; "),
