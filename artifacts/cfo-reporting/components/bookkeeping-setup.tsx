@@ -4,6 +4,7 @@ import { Fragment, useMemo, useState } from "react";
 import type { BooksView } from "@/lib/books/service";
 import type { Account } from "@/lib/books/bank";
 import type { Category } from "@/lib/books/categories";
+import { detectDeferrals, type Deferral, detectIntercoAccounts, guessClass, placeholderClass, SOURCE_LABEL, SOURCES, type ClientConfig, type Interco, type SourceKey } from "@/lib/books/sources";
 
 type Act = (b: Record<string, unknown>, l: string) => Promise<boolean>;
 const pct = (n: number, d: number) => (d ? `${Math.round((n / d) * 100)}%` : "–");
@@ -53,7 +54,8 @@ export function SetupTab({ view, busy, act }: { view: BooksView; busy: string | 
         {dupes.length ? <li className="warn">Accounts with near-identical names: {dupes.map(d => d.map(a => a.fullName).join(" / ")).join("; ")}. Pick one per category below.</li> : null}
       </ul> : null}
     </>)}
-    {step(2, "Map firm categories to this client's accounts", active.length > 0 && confirmed === active.length, <>
+    <SourcesStep view={view} busy={busy} act={act} step={step} />
+    {step(3, "Map firm categories to this client's accounts", active.length > 0 && confirmed === active.length, <>
       <p className="fpa-muted">Each firm category points to the account this client uses for it. Several categories can share one account (for example Meals and Travel both to “T&amp;E”). Leave a category unmapped if the client never has it. Firm rules only apply to mapped categories.</p>
       <div className="fpa-row bk-maptools">
         <button type="button" className="co-btn co-btn-sm co-btn-quiet" disabled={!!busy || !view.canEdit || !view.catalog} onClick={() => act({ action: "suggestMapping" }, "map").then(ok => ok && setEdits({}))}>
@@ -78,12 +80,12 @@ export function SetupTab({ view, busy, act }: { view: BooksView; busy: string | 
                 <td><input type="checkbox" checked={v.confirmed && !!v.accountId} disabled={!view.canEdit || !v.accountId} aria-label={`Confirm ${c.name}`} onChange={(e) => setEdits(x => ({ ...x, [c.id]: { ...v, confirmed: e.target.checked } }))} /></td>
               </tr>; })}</Fragment>; })}</tbody></table></div>}
     </>)}
-    {step(3, "Test accuracy on recent books", !!acc, <>
+    {step(4, "Test accuracy on recent books", !!acc, <>
       <p className="fpa-muted">Replays the last 90 days of lines this client already categorized: suggestions use only what was known before each line (history, client rules, firm rules) and are compared with how the line was actually booked. AI isn&apos;t used, so the result is a floor. Run it again after fixing the mapping.</p>
       <button type="button" className="co-btn co-btn-sm" disabled={!!busy || !view.canEdit || !view.catalog} onClick={() => act({ action: "runTest" }, "test")}>{busy === "test" ? "Testing… (reads 12 months)" : acc ? "Run again" : "Run accuracy test"}</button>
       {acc ? <Accuracy acc={acc} /> : null}
     </>)}
-    {step(4, "Go live", !!view.setup.completedAt, <>
+    {step(5, "Go live", !!view.setup.completedAt, <>
       <ol className="bk-golive">
         <li>In this client&apos;s QuickBooks, for each bank and card account, add a bank rule: <em>money out → Uncategorized Expense</em> and <em>money in → Uncategorized Income</em>, with <em>Automatically confirm</em> on. Put them last in the rule list.</li>
         <li>Use <strong>Check QuickBooks for new lines</strong> and work the Review tab. Approve in small batches at first.</li>
@@ -162,4 +164,124 @@ export function LibraryTab({ view, busy, act }: { view: BooksView; busy: string 
         onClick={() => act({ action: "addFirmRule", contains: rule.contains.trim().toLowerCase(), direction: rule.direction || null, categoryId: rule.categoryId }, "frule").then(ok => ok && setRule({ ...rule, contains: "" }))}>Add firm rule</button>
     </div> : null}
   </div>;
+}
+
+type StepFn = (n: number, title: string, done: boolean, body: React.ReactNode) => React.ReactNode;
+const ALL_SOURCES: SourceKey[] = ["feed", ...SOURCES.map(x => x.key), "manual"];
+function SourcesStep({ view, busy, act, step }: { view: BooksView; busy: string | null; act: Act; step: StepFn }) {
+  const [cfg, setCfg] = useState<ClientConfig>(view.config);
+  const [dirty, setDirty] = useState(false);
+  const upd = (p: Partial<ClientConfig>) => { setCfg(c => ({ ...c, ...p })); setDirty(true); };
+  const cat = view.catalog;
+  const banks = (cat?.accounts ?? []).filter(a => a.active && (a.type === "Bank" || a.type === "Credit Card"));
+  const classes = (cat?.classes ?? []);
+  const realClasses = classes.filter(c => !placeholderClass(c.name));
+  const accts = (cat?.accounts ?? []).filter(a => a.active);
+  const prof = view.profile;
+  const profOf = (id: string) => prof?.accounts.find(a => a.accountId === id);
+  const share = (n: number | undefined, t: number) => (t && n ? `${Math.round((n / t) * 100)}%` : "");
+  const detect = () => {
+    const pairs = detectIntercoAccounts(accts);
+    const add: Interco[] = pairs.map(p => ({ payerClassId: guessClass(p.payer, realClasses) ?? "", payeeClassId: guessClass(p.payee, realClasses) ?? "", dueToAccountId: p.dueToAccountId, dueFromAccountId: p.dueFromAccountId }))
+      .filter(p => !cfg.interco.some(x => x.dueToAccountId === p.dueToAccountId));
+    upd({ interco: [...cfg.interco, ...add] });
+  };
+  const incomplete = cfg.interco.some(p => !p.payerClassId || !p.payeeClassId || !p.dueToAccountId || !p.dueFromAccountId)
+    || cfg.deferrals.some(d => d.name.trim().length < 2 || d.contains.trim().length < 3 || !d.deferredAccountId || !d.incomeAccountId || !d.classId);
+  const sel = (value: string, onChange: (v: string) => void, opts: { id: string; name: string }[], label: string, placeholder = "Choose…") =>
+    <select value={value} aria-label={label} disabled={!view.canEdit} className={value ? "" : "bk-missing"} onChange={(e) => onChange(e.target.value)}><option value="">{placeholder}</option>{opts.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}</select>;
+  return <>{step(2, "Sources & client rules", !!view.profile && !dirty && view.config.sources.length > 0, <>
+    <p className="fpa-muted">First, tell the app what creates this client&apos;s entries. Then check your answer against the last 12 months of the books, and set how each bank and card account is handled.</p>
+    {!cat ? <p className="fpa-muted">Read QuickBooks first.</p> : <>
+      <h3 className="bk-h3">What creates entries for {view.company.name}?</h3>
+      <div className="bk-sourcechips">{ALL_SOURCES.map(k => <label key={k} className={`bk-mode${cfg.sources.includes(k) ? " is-on" : ""}`}>
+        <input type="checkbox" checked={cfg.sources.includes(k)} disabled={!view.canEdit} onChange={(e) => upd({ sources: e.target.checked ? [...cfg.sources, k] : cfg.sources.filter(x => x !== k) })} /> {SOURCE_LABEL[k]}</label>)}</div>
+      <div className="fpa-row"><button type="button" className="co-btn co-btn-sm co-btn-quiet" disabled={!!busy || !view.canEdit} onClick={() => act({ action: "profileSources" }, "profile")}>
+        {busy === "profile" ? "Checking 12 months…" : prof ? "Check against the books again" : "Check against the books"}</button>
+        {prof ? <span className="fpa-muted">Checked {new Date(prof.ranAt).toLocaleString()}</span> : null}</div>
+      {prof ? (() => { const seen = Object.keys(prof.totals) as SourceKey[]; const missing = seen.filter(k => k !== "manual" && k !== "feed" && !cfg.sources.includes(k)); const unseen = cfg.sources.filter(k => k !== "feed" && k !== "manual" && !seen.includes(k));
+        return <>{missing.length ? <div className="co-notice">Found in the books but not ticked: {missing.map(k => SOURCE_LABEL[k]).join(", ")}.</div> : null}
+          {unseen.length ? <div className="co-notice">Ticked but not found in the last 12 months: {unseen.map(k => SOURCE_LABEL[k]).join(", ")}. Its entries may not carry a recognizable mark.</div> : null}</>; })() : null}
+
+      <h3 className="bk-h3">Bank and card accounts</h3>
+      <div className="fpa-scroll"><table className="rp-table bk-table">
+        <thead><tr><th>Account</th><th>Entries in 12 months, by source</th><th>Default class</th><th>Handling</th></tr></thead>
+        <tbody>{banks.map(b => { const p = profOf(b.id), owned = cfg.ownedAccounts.includes(b.id);
+          return <tr key={b.id}><td>{b.name}<div className="fpa-muted">{b.type}</div></td>
+            <td className="bk-mix">{p ? Object.entries(p.bySource).sort((x, y) => (y[1] ?? 0) - (x[1] ?? 0)).map(([k, n]) => <span key={k} className={`bk-srcpill bk-sp-${k}`}>{SOURCE_LABEL[k as SourceKey]} {share(n, p.total)}</span>) : <span className="fpa-muted">{prof ? "no entries" : "not checked"}</span>}</td>
+            <td>{sel(cfg.accountClasses[b.id] ?? "", v => { const ac = { ...cfg.accountClasses }; if (v) ac[b.id] = v; else delete ac[b.id]; upd({ accountClasses: ac }); }, realClasses, `Default class for ${b.name}`, "No default")}</td>
+            <td><select value={owned ? "owned" : "feed"} disabled={!view.canEdit} aria-label={`Handling for ${b.name}`} onChange={(e) => upd({ ownedAccounts: e.target.value === "owned" ? [...cfg.ownedAccounts, b.id] : cfg.ownedAccounts.filter(x => x !== b.id) })}>
+              <option value="feed">Categorize feed lines</option><option value="owned">An integration books it: duplicates only</option></select>
+              {p && !owned && Object.entries(p.bySource).some(([k, n]) => k !== "feed" && k !== "manual" && (n ?? 0) / p.total >= 0.8) ? <div className="bk-hint">Mostly booked by an integration: consider &ldquo;duplicates only&rdquo;, and no catch-all bank rule.</div> : null}</td></tr>; })}</tbody></table></div>
+      <label className="rp-check"><input type="checkbox" checked={cfg.classRequired} disabled={!view.canEdit} onChange={(e) => upd({ classRequired: e.target.checked })} /> Every line must have a class{classes.some(c => placeholderClass(c.name)) ? ` (${classes.filter(c => placeholderClass(c.name)).map(c => `“${c.name}”`).join(", ")} doesn't count)` : ""}</label>
+
+      <h3 className="bk-h3">Money between this client&apos;s own accounts</h3>
+      <div className="bk-sourcechips">
+        <label className={`bk-mode${cfg.transferMode === "clearing" ? " is-on" : ""}`}><input type="radio" name="tm" checked={cfg.transferMode === "clearing"} disabled={!view.canEdit} onChange={() => upd({ transferMode: "clearing" })} /> Transfer through a clearing account</label>
+        <label className={`bk-mode${cfg.transferMode === "perSide" ? " is-on" : ""}`}><input type="radio" name="tm" checked={cfg.transferMode === "perSide"} disabled={!view.canEdit} onChange={() => upd({ transferMode: "perSide" })} /> Book each side with its class (entities / funds)</label>
+      </div>
+      {cfg.transferMode === "perSide" ? <>
+        <p className="fpa-muted">Each side is booked on its own bank line with that account&apos;s class. Set what the payer and the receiver book to for each pair of classes: a due-to / due-from pair settles an accrual, or expense and income accounts book it to the P&amp;L (e.g. a fee share: expense in the payer&apos;s class, revenue in X&amp;&apos;s). Without a pair, the line waits for you.</p>
+        <div className="fpa-scroll"><table className="rp-table bk-table">
+          <thead><tr><th>Paying class</th><th>Receiving class</th><th>Payer books to</th><th>Receiver books to</th><th></th></tr></thead>
+          <tbody>{cfg.interco.map((p, i) => { const set = (x: Partial<Interco>) => upd({ interco: cfg.interco.map((q, j) => (j === i ? { ...q, ...x } : q)) });
+            return <tr key={i}><td>{sel(p.payerClassId, v => set({ payerClassId: v }), realClasses, "Paying class")}</td><td>{sel(p.payeeClassId, v => set({ payeeClassId: v }), realClasses, "Receiving class")}</td>
+              <td>{sel(p.dueToAccountId, v => set({ dueToAccountId: v }), accts.map(a => ({ id: a.id, name: a.fullName })), "Payer books to")}</td>
+              <td>{sel(p.dueFromAccountId, v => set({ dueFromAccountId: v }), accts.map(a => ({ id: a.id, name: a.fullName })), "Receiver books to")}</td>
+              <td>{view.canEdit ? <button type="button" className="rp-linkbtn" onClick={() => upd({ interco: cfg.interco.filter((_, j) => j !== i) })}>Remove</button> : null}</td></tr>; })}</tbody></table></div>
+        {view.canEdit ? <div className="fpa-row"><button type="button" className="co-btn co-btn-sm co-btn-quiet" onClick={detect}>Find due-to / due-from pairs in the chart</button>
+          <button type="button" className="co-btn co-btn-sm co-btn-quiet" onClick={() => upd({ interco: [...cfg.interco, { payerClassId: "", payeeClassId: "", dueToAccountId: "", dueFromAccountId: "" }] })}>Add pair</button></div> : null}
+      </> : null}
+      <h3 className="bk-h3">Fees received up front, recognized monthly</h3>
+      <p className="fpa-muted">A receipt whose bank text contains the words below goes to the deferred account with its class; the Fee schedules tab then checks that 1/{"{months}"} of it is recognized at each month-end and can post what is missing.</p>
+      {cfg.deferrals.length ? <div className="fpa-scroll"><table className="rp-table bk-table">
+        <thead><tr><th>Name</th><th>Bank text contains</th><th>Deferred account</th><th>Income account</th><th>Class</th><th>Months</th><th></th></tr></thead>
+        <tbody>{cfg.deferrals.map((d, i) => { const set = (x: Partial<Deferral>) => upd({ deferrals: cfg.deferrals.map((q, j) => (j === i ? { ...q, ...x } : q)) });
+          const accOpts = accts.map(a => ({ id: a.id, name: a.fullName }));
+          return <tr key={d.id}><td><input className="bk-label" value={d.name} maxLength={80} disabled={!view.canEdit} aria-label="Name" onChange={(e) => set({ name: e.target.value })} /></td>
+            <td><input className="bk-label" value={d.contains} maxLength={120} disabled={!view.canEdit} aria-label="Bank text contains" placeholder="e.g. XPV CIRCLE I" onChange={(e) => set({ contains: e.target.value })} /></td>
+            <td>{sel(d.deferredAccountId, v => set({ deferredAccountId: v }), accOpts.filter(o => /Liabilit/.test(accts.find(a => a.id === o.id)?.type ?? "")), "Deferred account")}</td>
+            <td>{sel(d.incomeAccountId, v => set({ incomeAccountId: v }), accOpts.filter(o => /Income/.test(accts.find(a => a.id === o.id)?.type ?? "")), "Income account")}</td>
+            <td>{sel(d.classId, v => set({ classId: v }), realClasses, "Class")}</td>
+            <td><input type="number" min={1} max={36} value={d.months} disabled={!view.canEdit} aria-label="Months" className="bk-months" onChange={(e) => set({ months: Math.max(1, Math.min(36, Number(e.target.value) || 1)) })} /></td>
+            <td>{view.canEdit ? <button type="button" className="rp-linkbtn" onClick={() => upd({ deferrals: cfg.deferrals.filter((_, j) => j !== i) })}>Remove</button> : null}</td></tr>; })}</tbody></table></div> : null}
+      {view.canEdit ? <div className="fpa-row"><button type="button" className="co-btn co-btn-sm co-btn-quiet" onClick={() => {
+          const add = detectDeferrals(accts).filter(p => !cfg.deferrals.some(x => x.deferredAccountId === p.deferredAccountId))
+            .map(p => ({ id: Math.random().toString(36).slice(2, 10), name: `${p.name} fee`, contains: "", deferredAccountId: p.deferredAccountId, incomeAccountId: p.incomeAccountId, classId: "", months: 3 }));
+          upd({ deferrals: [...cfg.deferrals, ...add] }); }}>Find deferred / income pairs in the chart</button>
+        <button type="button" className="co-btn co-btn-sm co-btn-quiet" onClick={() => upd({ deferrals: [...cfg.deferrals, { id: Math.random().toString(36).slice(2, 10), name: "", contains: "", deferredAccountId: "", incomeAccountId: "", classId: "", months: 3 }] })}>Add schedule</button></div> : null}
+      {view.canEdit ? <div className="fpa-row bk-savebar">
+        {incomplete ? <span className="bk-err">Complete or remove the unfinished pairs or schedules (each schedule needs bank text, accounts and a class).</span> : null}
+        <button type="button" className="co-btn co-btn-sm" disabled={!!busy || !dirty || incomplete} onClick={() => act({ action: "saveConfig", config: cfg }, "cfg").then(ok => ok && setDirty(false))}>{busy === "cfg" ? "Saving…" : dirty ? "Save client rules" : "Saved"}</button></div> : null}
+    </>}
+  </>)}</>;
+}
+
+export function SchedulesTab({ view, busy, act }: { view: BooksView; busy: string | null; act: Act }) {
+  const rec = view.recognition;
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const keyOf = (r: { deferralId: string; receiptId: string; month: string }) => `${r.deferralId}|${r.receiptId}|${r.month}`;
+  const money = (n: number) => n.toLocaleString("en-US", { style: "currency", currency: "USD" });
+  if (!view.config.deferrals.length) return <p className="fpa-muted bk-empty">No fee schedules yet. Add them under Setup → Sources &amp; client rules.</p>;
+  const postable = rec?.rows.filter(r => r.status === "missing" || r.status === "partial") ?? [];
+  return <section>
+    <p className="co-copy">Each fee received is recognized evenly over its schedule&apos;s months, starting with the month it arrived. Entries already in QuickBooks (from FlowFI or anyone) count as posted, so nothing is posted twice.</p>
+    <div className="fpa-row">
+      <button type="button" className="co-btn co-btn-sm co-btn-quiet" disabled={!!busy || !view.canEdit} onClick={() => act({ action: "recognitionCheck" }, "rec").then(() => setSel(new Set()))}>{busy === "rec" ? "Checking QuickBooks…" : rec ? "Check again" : "Check recognition"}</button>
+      {rec ? <span className="fpa-muted">Checked {new Date(rec.checkedAt).toLocaleString()}</span> : null}
+      <span className="bk-grow" />
+      {view.canEdit && postable.length ? <button type="button" className="co-btn co-btn-sm" disabled={!!busy || !sel.size}
+        onClick={() => { if (window.confirm(`Post ${sel.size} recognition entr${sel.size === 1 ? "y" : "ies"} to QuickBooks?`)) void act({ action: "postRecognition", rows: postable.filter(r => sel.has(keyOf(r))).map(r => ({ deferralId: r.deferralId, receiptId: r.receiptId, month: r.month })) }, "postrec").then(() => setSel(new Set())); }}>
+        {busy === "postrec" ? "Posting…" : `Post selected (${sel.size})`}</button> : null}
+    </div>
+    {rec ? <div className="fpa-scroll"><table className="rp-table bk-table">
+      <thead><tr><th></th><th>Month</th><th>Schedule</th><th>Receipt</th><th className="num">Due</th><th className="num">Recognized</th><th>Status</th></tr></thead>
+      <tbody>{rec.rows.map(r => { const k = keyOf(r), can = r.status === "missing" || r.status === "partial";
+        return <tr key={k}><td>{can && view.canEdit ? <input type="checkbox" checked={sel.has(k)} aria-label={`Select ${r.name} ${r.month}`} onChange={(e) => setSel(x => { const n = new Set(x); if (e.target.checked) n.add(k); else n.delete(k); return n; })} /> : null}</td>
+          <td className="bk-nowrap">{r.month}</td><td>{r.name}</td><td className="bk-nowrap">{money(r.receiptAmount)} on {r.receiptDate}</td>
+          <td className="num">{money(r.amount)}</td><td className="num">{money(r.recognized)}</td>
+          <td><span className={`bk-status bk-rec-${r.status}`}>{r.status === "done" ? "Posted" : r.status === "upcoming" ? `Due ${r.monthEnd}` : r.status === "partial" ? "Partly posted" : "Missing"}</span>
+            {r.recognizedBy.length ? <div className="fpa-muted">{r.recognizedBy.join(", ")}</div> : null}</td></tr>; })}</tbody></table></div>
+      : <p className="fpa-muted bk-empty">Check recognition to compare the schedules with what is in QuickBooks.</p>}
+  </section>;
 }

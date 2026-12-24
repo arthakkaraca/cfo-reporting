@@ -4,16 +4,16 @@ import type { BooksView } from "@/lib/books/service";
 import type { Account, Suggestion } from "@/lib/books/bank";
 import "./fpa.css";
 import "./bookkeeping.css";
-import { LibraryTab, SetupTab } from "./bookkeeping-setup";
+import { LibraryTab, SchedulesTab, SetupTab } from "./bookkeeping-setup";
 
 type Row = BooksView["items"][number];
-type Draft = { kind: "categorize" | "transfer" | "invoice" | "bill"; accountId: string; classId: string; vendorId: string; remember: string }; // remember: "" | "client" | "firm:<categoryId>"
+type Draft = { kind: "categorize" | "transfer" | "invoice" | "bill" | "duplicate"; accountId: string; classId: string; vendorId: string; remember: string }; // remember: "" | "client" | "firm:<categoryId>"
 const TYPE_ORDER = ["Income", "Other Income", "Cost of Goods Sold", "Expense", "Other Expense", "Bank", "Credit Card", "Other Current Asset", "Fixed Asset", "Other Asset", "Other Current Liability", "Long Term Liability", "Equity"];
-const FILTERS = [["ready", "Ready to approve"], ["needs", "Needs you"], ["transfer", "Transfers"], ["match", "Invoice & bill matches"], ["failed", "Failed"], ["all", "All open"], ["dismissed", "Dismissed"]] as const;
+const FILTERS = [["ready", "Ready to approve"], ["needs", "Needs you"], ["duplicate", "Duplicates"], ["transfer", "Transfers"], ["match", "Invoice & bill matches"], ["failed", "Failed"], ["all", "All open"], ["dismissed", "Dismissed"]] as const;
 type Filter = (typeof FILTERS)[number][0];
 const money = (n: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2 }).format(n);
 const draftFrom = (s: Suggestion | null): Draft => ({ kind: s?.kind ?? "categorize", accountId: s && (s.kind === "categorize" || s.kind === "transfer") ? s.accountId : "",
-  classId: s?.kind === "categorize" ? s.classId ?? "" : "", vendorId: s?.kind === "categorize" ? s.vendorId ?? "" : "", remember: "" });
+  classId: s?.kind === "categorize" || s?.kind === "transfer" ? s.classId ?? "" : "", vendorId: s?.kind === "categorize" ? s.vendorId ?? "" : "", remember: "" });
 const sourceLabel = (s: Suggestion) => (s.source === "rule" ? "Client rule" : s.source === "firm" ? "Firm rule" : s.source === "history" ? "History" : s.source === "ai" ? "AI" : s.source === "transfer" ? "Transfer" : "Match");
 
 export default function Bookkeeping({ initial }: { initial: BooksView }) {
@@ -21,7 +21,7 @@ export default function Bookkeeping({ initial }: { initial: BooksView }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [tab, setTab] = useState<"setup" | "queue" | "history" | "rules" | "library" | "settings">(initial.setup.completedAt ? "queue" : "setup");
+  const [tab, setTab] = useState<"setup" | "queue" | "schedules" | "history" | "rules" | "library" | "settings">(initial.setup.completedAt ? "queue" : "setup");
   const [filter, setFilter] = useState<Filter>("ready");
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -51,6 +51,7 @@ export default function Bookkeeping({ initial }: { initial: BooksView }) {
       case "failed": return r.status === "failed";
       case "all": return r.status !== "dismissed";
       case "transfer": return r.status !== "dismissed" && d.kind === "transfer";
+      case "duplicate": return r.status !== "dismissed" && d.kind === "duplicate";
       case "match": return r.status !== "dismissed" && (d.kind === "invoice" || d.kind === "bill");
       case "needs": return r.status === "open" && (!s || s.confidence < 0.8) && !drafts[r.id]?.accountId;
       default: return r.status === "open" && ((!!s && s.confidence >= 0.8) || !!drafts[r.id]?.accountId);
@@ -59,11 +60,12 @@ export default function Bookkeeping({ initial }: { initial: BooksView }) {
   const rows = view.items.filter(inFilter);
   const countFor = (k: Filter) => view.items.filter(r => { const s = r.suggestion, d = draftOf(r);
     if (k === "dismissed") return r.status === "dismissed"; if (k === "failed") return r.status === "failed"; if (k === "all") return r.status !== "dismissed";
-    if (k === "transfer") return r.status !== "dismissed" && d.kind === "transfer"; if (k === "match") return r.status !== "dismissed" && (d.kind === "invoice" || d.kind === "bill");
+    if (k === "transfer") return r.status !== "dismissed" && d.kind === "transfer"; if (k === "duplicate") return r.status !== "dismissed" && d.kind === "duplicate"; if (k === "match") return r.status !== "dismissed" && (d.kind === "invoice" || d.kind === "bill");
     if (k === "needs") return r.status === "open" && (!s || s.confidence < 0.8) && !drafts[r.id]?.accountId;
     return r.status === "open" && ((!!s && s.confidence >= 0.8) || !!drafts[r.id]?.accountId); }).length;
 
-  const ready = (r: Row) => { const d = draftOf(r); return d.kind === "invoice" || d.kind === "bill" ? !!r.suggestion && r.suggestion.kind === d.kind : !!d.accountId; };
+  const classOk = (d: Draft) => !view.config.classRequired || (d.kind !== "categorize" && d.kind !== "transfer") || (!!d.classId && !/uncategori[sz]ed/i.test(cat?.classes.find(c => c.id === d.classId)?.name ?? ""));
+  const ready = (r: Row) => { const d = draftOf(r); return (d.kind === "invoice" || d.kind === "bill" || d.kind === "duplicate" ? !!r.suggestion && r.suggestion.kind === d.kind : !!d.accountId) && classOk(d); };
   const pairOf = (r: Row) => (r.suggestion?.kind === "transfer" && r.suggestion.pairKey ? view.items.find(x => x.item.key === (r.suggestion as { pairKey?: string }).pairKey) : undefined);
   const toggle = (r: Row, on: boolean) => setSelected(sel => {
     const n = new Set(sel); const p = pairOf(r);
@@ -76,6 +78,7 @@ export default function Bookkeeping({ initial }: { initial: BooksView }) {
       const d = draftOf(r), s = r.suggestion;
       if (d.kind === "invoice" && s?.kind === "invoice") return { id: r.id, kind: "invoice", invoiceId: s.invoiceId, customerId: s.customerId };
       if (d.kind === "bill" && s?.kind === "bill") return { id: r.id, kind: "bill", billId: s.billId, vendorRefId: s.vendorId };
+      if (d.kind === "duplicate") return { id: r.id, kind: "duplicate" };
       const firm = d.remember.startsWith("firm:") ? d.remember.slice(5) : null;
       return { id: r.id, kind: d.kind, accountId: d.accountId, classId: d.classId || null, vendorId: d.vendorId || null,
         ...(d.remember === "client" ? { remember: "client" } : firm ? { remember: "firm", categoryId: firm } : {}) };
@@ -106,7 +109,7 @@ export default function Bookkeeping({ initial }: { initial: BooksView }) {
     {message ? <div className="co-notice" role="status">{message}</div> : null}
     {!view.setup.completedAt && tab !== "setup" ? <div className="co-notice">Setup for this client isn&apos;t finished. <button type="button" className="rp-linkbtn" onClick={() => setTab("setup")}>Open setup</button></div> : null}
 
-    <div className="pt-tabs bk-tabs" role="tablist">{([["setup", view.setup.completedAt ? "Setup ✓" : "Setup"], ["queue", `Review (${view.counts.open + view.counts.failed})`], ["history", "Posted & undo"], ["rules", `Client rules (${view.rules.length})`], ["library", "Firm library"], ["settings", "Settings"]] as const).map(([k, l]) =>
+    <div className="pt-tabs bk-tabs" role="tablist">{([["setup", view.setup.completedAt ? "Setup ✓" : "Setup"], ["queue", `Review (${view.counts.open + view.counts.failed})`], ["schedules", "Fee schedules"], ["history", "Posted & undo"], ["rules", `Client rules (${view.rules.length})`], ["library", "Firm library"], ["settings", "Settings"]] as const).map(([k, l]) =>
       <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "is-on" : ""} onClick={() => setTab(k)}>{l}</button>)}</div>
 
     {tab === "queue" ? <section>
@@ -132,21 +135,24 @@ export default function Bookkeeping({ initial }: { initial: BooksView }) {
               {r.status === "failed" && r.statusNote ? <div className="bk-err">{r.statusNote}</div> : null}</td>
             <td className={`num bk-nowrap ${it.direction === "in" ? "bk-in" : ""}`}>{it.direction === "in" ? "+" : "−"}{money(it.amount)}</td>
             <td className="bk-book">
-              {d.kind === "invoice" || d.kind === "bill" ? <div>
+              {d.kind === "duplicate" && s?.kind === "duplicate" ? <div><span className="bk-badge bk-badge-dup">Duplicate</span> Remove this feed copy
+                <div className="fpa-muted">Keeps {s.ofSource === "rippling" ? "Rippling" : s.ofSource === "expensify" ? "Expensify" : s.ofSource}&apos;s {s.ofType} {s.ofId}. Undo recreates it.</div>
+                {view.canEdit ? <button type="button" className="rp-linkbtn" onClick={() => setDraft(r, { kind: "categorize", accountId: "" })}>Not a duplicate: book it instead</button> : null}</div>
+              : d.kind === "invoice" || d.kind === "bill" ? <div>
                 <span className="bk-badge">{d.kind === "invoice" ? "Customer payment" : "Bill payment"}</span>{" "}
                 {s?.kind === "invoice" ? <>Invoice {s.docNumber ? `#${s.docNumber}` : ""} · {cat?.customers.find(c => c.id === s.customerId)?.name}</> : s?.kind === "bill" ? <>Bill {s.docNumber ? `#${s.docNumber}` : ""} · {cat?.vendors.find(v => v.id === s.vendorId)?.name}</> : null}
                 {view.canEdit ? <div><button type="button" className="rp-linkbtn" onClick={() => setDraft(r, { kind: "categorize", accountId: "" })}>Book to an account instead</button></div> : null}
               </div> : <div className="bk-pick">
                 <select value={d.kind} disabled={!view.canEdit} aria-label="Type" onChange={(e) => setDraft(r, { kind: e.target.value as Draft["kind"], accountId: e.target.value === s?.kind && (s.kind === "categorize" || s.kind === "transfer") ? s.accountId : "" })}>
-                  <option value="categorize">Category</option><option value="transfer">Transfer / payment to</option>
+                  <option value="categorize">Category</option><option value="transfer">{view.config.transferMode === "perSide" ? "Own-account payment (due to / from)" : "Transfer / payment to"}</option>
                   {s?.kind === "invoice" ? <option value="invoice">Customer payment</option> : null}{s?.kind === "bill" ? <option value="bill">Bill payment</option> : null}
                 </select>
                 <select value={d.accountId} disabled={!view.canEdit} aria-label="Account" className={d.accountId ? "" : "bk-missing"} onChange={(e) => setDraft(r, { accountId: e.target.value })}>
                   <option value="">Choose account…</option>
                   {optionsFor(d.kind, it.bankAccountId).map(g => <optgroup key={g.t} label={g.t}>{g.list.map(a => <option key={a.id} value={a.id}>{a.fullName}</option>)}</optgroup>)}
                 </select>
-                {d.kind === "categorize" && cat?.classes.length ? <select value={d.classId} disabled={!view.canEdit} aria-label="Class" onChange={(e) => setDraft(r, { classId: e.target.value })}>
-                  <option value="">No class</option>{cat.classes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select> : null}
+                {(d.kind === "categorize" || d.kind === "transfer") && cat?.classes.length ? <select value={d.classId} disabled={!view.canEdit} aria-label="Class" className={classOk(d) ? "" : "bk-missing"} onChange={(e) => setDraft(r, { classId: e.target.value })}>
+                  <option value="">{view.config.classRequired ? "Choose class…" : "No class"}</option>{cat.classes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select> : null}
                 {d.kind === "categorize" && it.txnType === "Purchase" && !it.payeeId && d.vendorId ? <div className="fpa-muted">Vendor: {cat?.vendors.find(v => v.id === d.vendorId)?.name} <button type="button" className="rp-linkbtn" onClick={() => setDraft(r, { vendorId: "" })}>remove</button></div> : null}
                 {d.kind === "categorize" && view.canEdit && d.accountId ? <select className="bk-remember" value={d.remember} aria-label="Remember" onChange={(e) => setDraft(r, { remember: e.target.value })}>
                   <option value="">Don&apos;t remember</option><option value="client">Always for this client</option>
@@ -162,6 +168,7 @@ export default function Bookkeeping({ initial }: { initial: BooksView }) {
     </section> : null}
 
     {tab === "setup" ? <SetupTab view={view} busy={busy} act={act} /> : null}
+    {tab === "schedules" ? <SchedulesTab view={view} busy={busy} act={act} /> : null}
     {tab === "library" ? <LibraryTab view={view} busy={busy} act={act} /> : null}
     {tab === "history" ? <History view={view} busy={busy} act={act} /> : null}
     {tab === "rules" ? <Rules view={view} accounts={accounts} busy={busy} act={act} optionsFor={optionsFor} /> : null}

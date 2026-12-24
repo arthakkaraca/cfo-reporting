@@ -9,7 +9,7 @@ export type BooksClient = {
   update(entity: Entity, body: Obj, requestId: string): Promise<Obj>;
   remove(entity: Entity, ref: { Id: string; SyncToken: string }, requestId: string): Promise<void>;
 };
-export type Decision = { id: string; kind: "categorize" | "transfer" | "invoice" | "bill"; accountId?: string; classId?: string | null; vendorId?: string | null;
+export type Decision = { id: string; kind: "categorize" | "transfer" | "invoice" | "bill" | "duplicate"; accountId?: string; classId?: string | null; vendorId?: string | null;
   invoiceId?: string; customerId?: string; billId?: string; vendorRefId?: string; remember?: "client" | "firm"; categoryId?: string };
 const ref = (v: unknown) => (v && typeof v === "object" && typeof (v as { value?: unknown }).value === "string" ? (v as { value: string; name?: string }) : null);
 const entityOf = (it: BankItem) => (it.txnType === "Purchase" ? "purchase" : "deposit") as "purchase" | "deposit";
@@ -23,6 +23,17 @@ export async function execute(q: BooksClient, actionId: string, d: Decision, it:
     state.setVendor = it.txnType === "Purchase" && !!d.vendorId && !ref(txn.EntityRef);
     await save();
     await q.update(entityOf(it), next, rid(actionId, "u"));
+    return;
+  }
+  if (d.kind === "duplicate") {
+    // Remove the feed's copy of an entry an integration already booked. The full copy is kept for undo.
+    const txn = await q.read(entityOf(it), it.txnId);
+    const lines = ((txn.Line as Obj[]) ?? []).filter(l => l.DetailType === "AccountBasedExpenseLineDetail" || l.DetailType === "DepositLineDetail");
+    if (lines.length !== 1) throw new StaleItemError();
+    recodeLine(txn, it, { accountId: "0" }, new Set([...unc, it.uncategorizedAccountId])); // throws if the line changed since review
+    state.originalTxn = recreatable(txn); await save();
+    await q.remove(entityOf(it), { Id: it.txnId, SyncToken: String(txn.SyncToken) }, rid(actionId, "x"));
+    state.removed = true; await save();
     return;
   }
   if (d.kind === "invoice") {
@@ -71,6 +82,10 @@ export async function undoSteps(q: BooksClient, actionId: string, kind: Decision
     if (st.setVendor) delete (next as Obj).EntityRef;
     await q.update(entityOf(it), next, rid(actionId, "r"));
     return { message: "Undone. The line is back in uncategorized and in your queue.", itemStatus: "open", note: "Undone" };
+  }
+  if (kind === "duplicate") {
+    await q.create(entityOf(it), st.originalTxn as Obj, rid(actionId, "rc"));
+    return { message: "Undone. The feed line was recreated as uncategorized; check QuickBooks again to review it.", itemStatus: "resolved", note: "Undone: recreated as a new transaction." };
   }
   if (kind === "invoice") {
     const dep = await q.read("deposit", it.txnId);

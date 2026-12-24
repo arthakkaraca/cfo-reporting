@@ -1,6 +1,7 @@
 import "server-only";
 import { pool } from "@workspace/db";
 import type { Account, BankItem, HistoryModel, Rule, Suggestion } from "./bank";
+import { defaultConfig, type ClientConfig, type Profile, type RecognitionRow } from "./sources";
 import { DEFAULT_CATEGORIES, DEFAULT_FIRM_RULES, type Accuracy, type Category, type FirmRule, type MapEntry } from "./categories";
 export type Catalog = { accounts: Account[]; classes: { id: string; name: string }[]; vendors: { id: string; name: string }[]; customers: { id: string; name: string }[] };
 
@@ -68,6 +69,9 @@ CREATE TABLE IF NOT EXISTS books_rules (
 );
 ALTER TABLE books_settings ADD COLUMN IF NOT EXISTS setup_completed_at timestamptz;
 ALTER TABLE books_settings ADD COLUMN IF NOT EXISTS accuracy jsonb;
+ALTER TABLE books_settings ADD COLUMN IF NOT EXISTS config jsonb;
+ALTER TABLE books_settings ADD COLUMN IF NOT EXISTS profile jsonb;
+ALTER TABLE books_settings ADD COLUMN IF NOT EXISTS recognition jsonb;
 CREATE TABLE IF NOT EXISTS books_categories (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   organization_id uuid NOT NULL REFERENCES organizations(id),
@@ -120,14 +124,14 @@ export function ensureBooksSchema(): Promise<void> {
 }
 
 export type Settings = { uncategorizedIds: string[] | null; clearingAccountId: string | null; lookbackDays: number; aiEnabled: boolean;
-  history: HistoryModel | null; historyAt: string | null; catalog: Catalog | null; setupCompletedAt: string | null; accuracy: Accuracy | null; scannedAt: string | null; scanStartedAt: string | null; scanError: string | null };
+  history: HistoryModel | null; historyAt: string | null; catalog: Catalog | null; setupCompletedAt: string | null; accuracy: Accuracy | null; config: ClientConfig; profile: Profile | null; recognition: { checkedAt: string; rows: RecognitionRow[] } | null; scannedAt: string | null; scanStartedAt: string | null; scanError: string | null };
 const iso = (d: Date | null | undefined) => d?.toISOString() ?? null;
 export async function getSettings(org: string, company: string): Promise<Settings> {
   await ensureBooksSchema();
   const { rows } = await pool.query("SELECT * FROM books_settings WHERE organization_id = $1 AND company_id = $2", [org, company]);
   const r = rows[0];
   return { uncategorizedIds: r?.uncategorized_ids ?? null, clearingAccountId: r?.clearing_account_id ?? null, lookbackDays: r?.lookback_days ?? 90, aiEnabled: r?.ai_enabled ?? true,
-    history: r?.history ?? null, historyAt: iso(r?.history_at), catalog: r?.catalog ?? null, setupCompletedAt: iso(r?.setup_completed_at), accuracy: r?.accuracy ?? null, scannedAt: iso(r?.scanned_at), scanStartedAt: iso(r?.scan_started_at), scanError: r?.scan_error ?? null };
+    history: r?.history ?? null, historyAt: iso(r?.history_at), catalog: r?.catalog ?? null, setupCompletedAt: iso(r?.setup_completed_at), accuracy: r?.accuracy ?? null, config: { ...defaultConfig(), ...(r?.config ?? {}) }, profile: r?.profile ?? null, recognition: r?.recognition ?? null, scannedAt: iso(r?.scanned_at), scanStartedAt: iso(r?.scan_started_at), scanError: r?.scan_error ?? null };
 }
 export async function saveSettings(org: string, company: string, s: Partial<Pick<Settings, "uncategorizedIds" | "clearingAccountId" | "lookbackDays" | "aiEnabled">>) {
   await ensureBooksSchema();
@@ -212,7 +216,7 @@ export type ActionRow = { id: string; itemId: string | null; kind: string; plan:
 const toAction = (r: Record<string, unknown>): ActionRow => ({ id: r.id as string, itemId: (r.item_id ?? null) as string | null, kind: r.kind as string, plan: r.plan as Record<string, unknown>,
   state: r.state as Record<string, unknown>, status: r.status as ActionRow["status"], summary: r.summary as string, error: (r.error ?? null) as string | null, approvedBy: r.approved_by as string,
   createdAt: (r.created_at as Date).toISOString(), finishedAt: iso(r.finished_at as Date | null), undoneBy: (r.undone_by ?? null) as string | null, undoneAt: iso(r.undone_at as Date | null) });
-export async function createAction(org: string, company: string, a: { itemId: string; kind: string; plan: unknown; summary: string; approvedBy: string }): Promise<string> {
+export async function createAction(org: string, company: string, a: { itemId: string | null; kind: string; plan: unknown; summary: string; approvedBy: string }): Promise<string> {
   const { rows } = await pool.query(`INSERT INTO books_actions (organization_id, company_id, item_id, kind, plan, summary, approved_by) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
     [org, company, a.itemId, a.kind, JSON.stringify(a.plan), a.summary, a.approvedBy]);
   return rows[0].id as string;
@@ -322,4 +326,12 @@ export async function saveSetupState(org: string, company: string, s: { accuracy
     ON CONFLICT (company_id) DO UPDATE SET accuracy = COALESCE($3, books_settings.accuracy),
       setup_completed_at = CASE WHEN $4 IS NULL THEN books_settings.setup_completed_at WHEN $4 THEN now() ELSE NULL END
     WHERE books_settings.organization_id = $1`, [org, company, s.accuracy ? JSON.stringify(s.accuracy) : null, s.completed ?? null]);
+}
+
+export async function saveClientConfig(org: string, company: string, c: { config?: ClientConfig; profile?: Profile; recognition?: { checkedAt: string; rows: RecognitionRow[] } }) {
+  await ensureBooksSchema();
+  await pool.query(`INSERT INTO books_settings (company_id, organization_id, config, profile, recognition) VALUES ($2, $1, $3, $4, $5)
+    ON CONFLICT (company_id) DO UPDATE SET config = COALESCE($3, books_settings.config), profile = COALESCE($4, books_settings.profile),
+      recognition = COALESCE($5, books_settings.recognition), updated_at = now()
+    WHERE books_settings.organization_id = $1`, [org, company, c.config ? JSON.stringify(c.config) : null, c.profile ? JSON.stringify(c.profile) : null, c.recognition ? JSON.stringify(c.recognition) : null]);
 }

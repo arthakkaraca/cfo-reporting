@@ -3,7 +3,7 @@
 type Obj = Record<string, unknown>;
 type Ref = { value: string; name?: string; type?: string };
 
-export type Account = { id: string; name: string; fullName: string; type: string; subType: string | null; active: boolean };
+export type Account = { id: string; name: string; fullName: string; type: string; subType: string | null; active: boolean; balance?: number };
 export type Direction = "in" | "out";
 export type BankItem = {
   key: string;                 // `${txnType}:${txnId}:${lineId}`
@@ -15,7 +15,8 @@ export type BankItem = {
 };
 export type Suggestion =
   | { kind: "categorize"; accountId: string; classId?: string | null; vendorId?: string | null; confidence: number; source: "rule" | "firm" | "history" | "ai"; reason: string }
-  | { kind: "transfer"; accountId: string; pairKey?: string; confidence: number; source: "transfer"; reason: string }
+  | { kind: "transfer"; accountId: string; classId?: string | null; pairKey?: string; confidence: number; source: "transfer"; reason: string }
+  | { kind: "duplicate"; ofType: string; ofId: string; ofSource: string; confidence: number; source: "duplicate"; reason: string }
   | { kind: "invoice"; invoiceId: string; customerId: string; docNumber: string | null; confidence: number; source: "match"; reason: string }
   | { kind: "bill"; billId: string; vendorId: string; docNumber: string | null; confidence: number; source: "match"; reason: string };
 export type Rule = { id: string; contains: string; direction: Direction | null; bankAccountId: string | null; accountId: string; classId: string | null };
@@ -27,7 +28,9 @@ const ref = (v: unknown): Ref | null => (v && typeof v === "object" && typeof (v
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
 export function toAccount(a: Obj): Account {
-  return { id: str(a.Id), name: str(a.Name), fullName: str(a.FullyQualifiedName) || str(a.Name), type: str(a.AccountType), subType: str(a.AccountSubType) || null, active: a.Active !== false };
+  const bal = num(a.CurrentBalance);
+  return { id: str(a.Id), name: str(a.Name), fullName: str(a.FullyQualifiedName) || str(a.Name), type: str(a.AccountType), subType: str(a.AccountSubType) || null, active: a.Active !== false,
+    ...(Number.isFinite(bal) ? { balance: bal } : {}) };
 }
 export const isBankish = (a: Account) => a.type === "Bank" || a.type === "Credit Card";
 export const UNCATEGORIZED = /uncategori[sz]ed|ask my accountant|suspense/i;
@@ -77,11 +80,11 @@ export function normalizeDesc(s: string): string {
   return tokens.slice(0, 3).join(" ");
 }
 type Counts = Record<string, number>;
-export type HistoryModel = { byPayee: Record<string, Counts>; byDesc: Record<string, Counts>; descPayee: Record<string, Counts> };
+export type HistoryModel = { byPayee: Record<string, Counts>; byDesc: Record<string, Counts>; descPayee: Record<string, Counts>; classByPayee?: Record<string, Counts>; classByDesc?: Record<string, Counts> };
 /** Learns which account each payee / description pattern goes to from already-categorized bank and card lines. */
 export function learnHistory(purchases: Obj[], deposits: Obj[], accounts: Account[], uncategorized: Set<string>): HistoryModel {
   const byId = new Map(accounts.map(a => [a.id, a]));
-  const m: HistoryModel = { byPayee: {}, byDesc: {}, descPayee: {} };
+  const m: HistoryModel = { byPayee: {}, byDesc: {}, descPayee: {}, classByPayee: {}, classByDesc: {} };
   const add = (bucket: Record<string, Counts>, key: string, val: string) => { if (!key) return; (bucket[key] ??= {})[val] = (bucket[key]![val] ?? 0) + 1; };
   const scan = (txnType: "Purchase" | "Deposit", txns: Obj[]) => {
     for (const t of txns) {
@@ -99,6 +102,8 @@ export function learnHistory(purchases: Obj[], deposits: Obj[], accounts: Accoun
         if (payee) add(m.byPayee, `${dir}|${payee.value}`, acc.value);
         add(m.byDesc, `${dir}|${desc}`, acc.value);
         if (payee && desc && payee.type !== "Customer") add(m.descPayee, `${dir}|${desc}`, payee.value);
+        const cls = ref(d?.ClassRef);
+        if (cls) { if (payee) add(m.classByPayee!, `${dir}|${payee.value}`, cls.value); add(m.classByDesc!, `${dir}|${desc}`, cls.value); }
       }
     }
   };
@@ -122,7 +127,9 @@ export function fromHistory(it: BankItem, h: HistoryModel, accounts: Map<string,
   if (confidence < 0.4) return null;
   const vendor = !it.payeeId && desc ? top(h.descPayee[`${it.direction}|${desc}`]) : null;
   const what = best.via === "payee" ? `this payee` : `"${desc.toLowerCase()}"`;
-  return { kind: "categorize", accountId: best.value, vendorId: vendor && vendor.share >= 0.8 ? vendor.value : null, confidence, source: "history",
+  const cp = it.payeeId ? top(h.classByPayee?.[`${it.direction}|${it.payeeId}`]) : null, cd = desc ? top(h.classByDesc?.[`${it.direction}|${desc}`]) : null;
+  const cls = [cp, cd].find(c => c && c.share >= 0.7 && c.n >= 2) ?? null;
+  return { kind: "categorize", accountId: best.value, classId: cls?.value ?? null, vendorId: vendor && vendor.share >= 0.8 ? vendor.value : null, confidence, source: "history",
     reason: `${best.n} of ${best.total} past ${what} lines went to ${accounts.get(best.value)!.name}` };
 }
 export function fromRules(it: BankItem, rules: Rule[]): Suggestion | null {
@@ -189,12 +196,13 @@ export function openDocs(rows: Obj[], party: "CustomerRef" | "VendorRef"): OpenD
 }
 
 /** Order of preference: your rules, transfers, invoice/bill matches, then history. The rest is left for AI or you. */
-export function suggestAll(items: BankItem[], ctx: { accounts: Account[]; rules: Rule[]; history: HistoryModel | null; clearingId: string | null; feedAccounts: Set<string>; invoices: OpenDoc[]; bills: OpenDoc[] }) {
+export function suggestAll(items: BankItem[], ctx: { accounts: Account[]; rules: Rule[]; history: HistoryModel | null; clearingId: string | null; feedAccounts: Set<string>; invoices: OpenDoc[]; bills: OpenDoc[];
+  transfers?: Map<string, Suggestion>; duplicates?: Map<string, Suggestion> }) {
   const accMap = new Map(ctx.accounts.map(a => [a.id, a]));
-  const transfers = findTransfers(items, ctx.accounts, ctx.clearingId, ctx.feedAccounts);
+  const transfers = ctx.transfers ?? findTransfers(items, ctx.accounts, ctx.clearingId, ctx.feedAccounts);
   const out = new Map<string, Suggestion>();
   for (const it of items) {
-    const s = fromRules(it, ctx.rules) ?? transfers.get(it.key)
+    const s = ctx.duplicates?.get(it.key) ?? fromRules(it, ctx.rules) ?? transfers.get(it.key)
       ?? (it.singleLine ? (it.direction === "in" && it.txnType === "Deposit" ? matchOpenDoc(it, ctx.invoices, "invoice") : it.direction === "out" && it.txnType === "Purchase" ? matchOpenDoc(it, ctx.bills, "bill") : null) : null)
       ?? (ctx.history ? fromHistory(it, ctx.history, accMap) : null);
     if (s) out.set(it.key, s);

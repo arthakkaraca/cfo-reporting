@@ -7,7 +7,7 @@ import { qboApiBaseUrl } from "../qbo/config";
 import { getValidAccessToken } from "../qbo/token-store";
 import { limited } from "../report-packs/service";
 
-export type QboEntity = "purchase" | "deposit" | "payment" | "billpayment" | "account" | "transfer";
+export type QboEntity = "purchase" | "deposit" | "payment" | "billpayment" | "account" | "transfer" | "journalentry";
 type Obj = Record<string, unknown>;
 
 export class QboWriteError extends AccountingError {
@@ -53,7 +53,7 @@ export function qboClient(tenant: Tenant, companyId: string, realmId: string) {
     }
     return out;
   }
-  const cap = (e: QboEntity) => ({ purchase: "Purchase", deposit: "Deposit", payment: "Payment", billpayment: "BillPayment", account: "Account", transfer: "Transfer" })[e];
+  const cap = (e: QboEntity) => ({ purchase: "Purchase", deposit: "Deposit", payment: "Payment", billpayment: "BillPayment", account: "Account", transfer: "Transfer", journalentry: "JournalEntry" })[e];
   return {
     query,
     async read(entity: QboEntity, id: string): Promise<Obj> { return (await call("GET", `${entity}/${encodeURIComponent(id)}`, {}))[cap(entity)] as Obj; },

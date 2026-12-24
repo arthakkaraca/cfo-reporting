@@ -91,6 +91,16 @@ const line = (o: Obj, k: string) => ((o.Line as Obj[])[0]![k] as { AccountRef: {
     f.fail(null); await compensate(f.q, "e5e5e5e5-0000-0000-0000-000000000001", d, st);
     assert.equal(f.db.billpayment!.size, 0); assert.equal(f.db.purchase!.has("p2"), true);
   }
+  // duplicate: the feed copy is removed; undo recreates it
+  {
+    const f = fakeQbo({ purchase: [purchase] }); const st: Obj = {};
+    const d: Decision = { id: "x", kind: "duplicate" };
+    await execute(f.q, "f6f6f6f6-0000-0000-0000-000000000001", d, item("p1"), unc, st, async () => {});
+    assert.equal(f.db.purchase!.size, 0);
+    const u = await undoSteps(f.q, "f6f6f6f6-0000-0000-0000-000000000001", "duplicate", item("p1"), d, st);
+    assert.equal(f.db.purchase!.size, 1); assert.equal(u.itemStatus, "resolved");
+    assert.equal(line([...f.db.purchase!.values()][0]!, "AccountBasedExpenseLineDetail"), "90");
+  }
   // a repeated request id does not post twice
   {
     const f = fakeQbo({ deposit: [deposit] });

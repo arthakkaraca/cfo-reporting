@@ -8,15 +8,17 @@ import { AccountingError } from "../accounting/errors";
 import { connectionIdentity } from "../financial/service";
 import { aiAvailable, aiSuggest, callModel } from "./ai";
 import { AI_MAP_SYSTEM, aiMapMessage, parseAiMap } from "./ai-prompt";
+import { deferralReceipts, recognitionEntry, recognitionPlan, type RecognitionRow, applyClassDefaults, findDuplicates, integrationEntries, postedDuplicates, perSideTransfers, placeholderClass, profileSources, SOURCES, type ClientConfig, type Profile } from "./sources";
 import { accuracyTest, suggestMapping, suggestWithFirm, type Accuracy, type Category, type FirmRule, type MapEntry } from "./categories";
-import { defaultUncategorized, isBankish, itemsFrom, learnHistory, normalizeDesc, openDocs, StaleItemError, toAccount, type Account, type BankItem } from "./bank";
+import { defaultUncategorized, isBankish, itemsFrom, itemsFromWhere, learnHistory, normalizeDesc, openDocs, StaleItemError, toAccount, type Account, type BankItem } from "./bank";
 import { qboClient, QboWriteError, type QboClient } from "./qbo-client";
 import { compensate, execute, undoSteps, type Decision } from "./execute";
-import { addCatalogAccount, addFirmRule, deleteFirmRule, ensureFirmLibrary, getMapping, listCategories, listFirmRules, saveCategory, saveMapping, saveSetupState, addRule, claimItem, claimScan, createAction, deleteRule, finishAction, finishScan, getAction, getItems, getSettings, listActions, listItems, listRules,
+import { saveClientConfig, addCatalogAccount, addFirmRule, deleteFirmRule, ensureFirmLibrary, getMapping, listCategories, listFirmRules, saveCategory, saveMapping, saveSetupState, addRule, claimItem, claimScan, createAction, deleteRule, finishAction, finishScan, getAction, getItems, getSettings, listActions, listItems, listRules,
   markUndone, saveActionState, saveSettings, setItemStatus, upsertItems, type ActionRow, type Catalog, type ItemRow } from "./store";
 
 type Obj = Record<string, unknown>;
 const day = (d: Date) => d.toISOString().slice(0, 10);
+const rid = (actionId: string, step: string) => `${actionId.replace(/-/g, "").slice(0, 24)}${step}`;
 const daysAgo = (n: number) => day(new Date(Date.now() - n * 86400000));
 const ref = (v: unknown) => (v && typeof v === "object" && typeof (v as { value?: unknown }).value === "string" ? (v as { value: string; name?: string }) : null);
 
@@ -28,6 +30,7 @@ export type BooksView = {
   actions: ActionRow[]; rules: Awaited<ReturnType<typeof listRules>>;
   categories: Category[]; firmRules: FirmRule[]; mapping: MapEntry[];
   setup: { completedAt: string | null; accuracy: Accuracy | null };
+  config: ClientConfig; profile: Profile | null; recognition: { checkedAt: string; rows: RecognitionRow[] } | null;
 };
 
 export async function getBooksView(tenant: Tenant, companyId: string): Promise<BooksView> {
@@ -42,7 +45,7 @@ export async function getBooksView(tenant: Tenant, companyId: string): Promise<B
   return { company: { id: company.id, name: company.name }, canEdit: tenant.role !== "MEMBER", qboConnected: !!identity, aiAvailable: aiAvailable(),
     settings: { uncategorizedIds: unc, clearingAccountId: s.clearingAccountId, lookbackDays: s.lookbackDays, aiEnabled: s.aiEnabled, scannedAt: s.scannedAt, scanning, scanError: s.scanError, historyAt: s.historyAt },
     catalog: s.catalog, items: [...items, ...dismissed], counts: { open: items.filter(i => i.status === "open").length, failed: items.filter(i => i.status === "failed").length, dismissed: dismissed.length },
-    actions, rules, categories, firmRules, mapping: [...mapping.values()], setup: { completedAt: s.setupCompletedAt, accuracy: s.accuracy } };
+    actions, rules, categories, firmRules, mapping: [...mapping.values()], setup: { completedAt: s.setupCompletedAt, accuracy: s.accuracy }, config: s.config, profile: s.profile, recognition: s.recognition };
 }
 
 async function clientFor(tenant: Tenant, companyId: string): Promise<QboClient> {
@@ -80,12 +83,31 @@ async function scan(tenant: Tenant, companyId: string): Promise<string> {
     const rules = await listRules(org, companyId);
     const clearingId = s.clearingAccountId && accounts.some(a => a.id === s.clearingAccountId && a.active) ? s.clearingAccountId : null;
     const [categories, firmRules, mapping] = await Promise.all([listCategories(org), listFirmRules(org), getMapping(org, companyId)]);
-    const found = suggestWithFirm(items, { accounts, rules, history, clearingId, feedAccounts, invoices: openDocs(invRows, "CustomerRef"), bills: openDocs(billRows, "VendorRef"), firmRules, categories, mapping });
+    const cfg = s.config;
+    // Entries integrations already booked (to catch feed copies that would double them).
+    let duplicates: Map<string, import("./bank").Suggestion> | undefined;
+    let audit: { item: BankItem; suggestion: import("./bank").Suggestion }[] = [];
+    if (cfg.sources.some(k => k !== "feed" && k !== "manual")) {
+      const dupFrom = daysAgo(s.lookbackDays + 10);
+      const [bps, jes] = await Promise.all([q.query(`select * from BillPayment where TxnDate >= '${dupFrom}'`).catch(() => []), q.query(`select * from JournalEntry where TxnDate >= '${dupFrom}'`).catch(() => [])]);
+      const recentP = purchases.filter(p => String(p.TxnDate ?? "") >= dupFrom), recentD = deposits.filter(d => String(d.TxnDate ?? "") >= dupFrom);
+      const entries = integrationEntries([{ type: "Purchase", rows: recentP }, { type: "Deposit", rows: recentD }, { type: "BillPayment", rows: bps }, { type: "JournalEntry", rows: jes }], accounts);
+      duplicates = findDuplicates(items, entries);
+      // Also audit what is already posted on accounts an integration books (e.g. a card Expensify books and the feed also brings in).
+      const auditAccounts = new Set(entries.map(e => e.accountId));
+      audit = postedDuplicates([{ type: "Purchase", rows: recentP.filter(p => String(p.TxnDate ?? "") >= from) }, { type: "Deposit", rows: recentD.filter(d => String(d.TxnDate ?? "") >= from) }], accounts, entries, auditAccounts, itemsFromWhere);
+    }
+    const transfers = cfg.transferMode === "perSide" ? perSideTransfers(items, accounts, cfg).suggestions : undefined;
+    const found = suggestWithFirm(items, { accounts, rules, history, clearingId, feedAccounts, invoices: openDocs(invRows, "CustomerRef"), bills: openDocs(billRows, "VendorRef"), firmRules, categories, mapping, transfers, duplicates });
+    // Fee receipts that a schedule defers (ahead of everything except duplicates).
+    for (const [k, v] of deferralReceipts(items, cfg, accounts)) if (found.get(k)?.kind !== "duplicate") found.set(k, v);
+    // Accounts an integration books: only duplicates are suggested there.
+    for (const it of items) if (cfg.ownedAccounts.includes(it.bankAccountId) && found.get(it.key)?.kind !== "duplicate") found.delete(it.key);
     // AI only for lines nothing else explains and that don't already have an AI suggestion (so each line is paid for once).
     let aiNote = "";
     if (s.aiEnabled && aiAvailable()) {
       const known = new Map((await listItems(org, companyId, ["open", "failed"])).map(r => [r.item.key, r.suggestion]));
-      const need = items.filter(i => !found.has(i.key) && known.get(i.key)?.source !== "ai").slice(0, 150);
+      const need = items.filter(i => !found.has(i.key) && known.get(i.key)?.source !== "ai" && !s.config.ownedAccounts.includes(i.bankAccountId)).slice(0, 150);
       if (need.length) {
         const exclude = new Set([...unc, ...accounts.filter(a => a.type === "Accounts Receivable" || a.type === "Accounts Payable").map(a => a.id)]);
         const r = await aiSuggest(need, accounts, exclude, company.name);
@@ -93,10 +115,11 @@ async function scan(tenant: Tenant, companyId: string): Promise<string> {
         aiNote = r.error ? ` ${r.error}` : r.suggestions.size ? ` AI suggested ${r.suggestions.size} more.` : "";
       }
     }
-    await upsertItems(org, companyId, items.map(item => ({ item, suggestion: found.get(item.key) ?? null })));
+    applyClassDefaults(items, found, cfg);
+    await upsertItems(org, companyId, [...items.map(item => ({ item, suggestion: found.get(item.key) ?? null })), ...audit]);
     await finishScan(org, companyId, { error: null, history: historyStale ? history : undefined, catalog });
     const ready = items.filter(i => found.has(i.key)).length;
-    return `Found ${items.length} uncategorized line${items.length === 1 ? "" : "s"} from the last ${s.lookbackDays} days; ${ready} have a suggestion.${aiNote}`;
+    return `Found ${items.length} uncategorized line${items.length === 1 ? "" : "s"} from the last ${s.lookbackDays} days; ${ready} have a suggestion.${audit.length ? ` Also found ${audit.length} posted entr${audit.length === 1 ? "y" : "ies"} that duplicate an integration's entry.` : ""}${aiNote}`;
   } catch (e) {
     const msg = e instanceof AccountingError || e instanceof AccessError ? e.message : "Checking QuickBooks failed. Try again in a minute.";
     await finishScan(org, companyId, { error: msg });
@@ -106,7 +129,7 @@ async function scan(tenant: Tenant, companyId: string): Promise<string> {
 
 // ---- approve and post ----
 const decision = z.object({
-  id: z.string().uuid(), kind: z.enum(["categorize", "transfer", "invoice", "bill"]),
+  id: z.string().uuid(), kind: z.enum(["categorize", "transfer", "invoice", "bill", "duplicate"]),
   accountId: z.string().max(40).optional(), classId: z.string().max(40).nullable().optional(), vendorId: z.string().max(40).nullable().optional(),
   invoiceId: z.string().max(40).optional(), customerId: z.string().max(40).optional(), billId: z.string().max(40).optional(), vendorRefId: z.string().max(40).optional(),
   remember: z.enum(["client", "firm"]).optional(), categoryId: z.string().uuid().optional(),
@@ -129,7 +152,7 @@ async function approve(tenant: Tenant, companyId: string, decisions: Decision[])
     if (!row || (row.status !== "open" && row.status !== "failed")) { failed.push("an item that was already handled"); continue; }
     const it = row.item;
     const label = `${it.date} ${it.description.slice(0, 40) || it.bankAccountName} ${it.amount.toFixed(2)}`;
-    const problem = validate(d, it, accounts, unc, closeDate);
+    const problem = validate(d, it, accounts, unc, closeDate) ?? classProblem(d, s.config, s.catalog) ?? (d.kind === "duplicate" && row.suggestion?.kind !== "duplicate" ? "this line wasn't flagged as a duplicate" : null);
     if (problem) { await setItemStatus(org, companyId, [row.id], "failed", problem); failed.push(`${label}: ${problem}`); continue; }
     if (!(await claimItem(org, companyId, row.id))) { failed.push(`${label}: already being posted`); continue; }
     const plan = { item: it, decision: d };
@@ -166,14 +189,23 @@ function validate(d: Decision, it: BankItem, accounts: Map<string, Account>, unc
     if (a.id === it.bankAccountId) return "a transaction can't be booked to its own bank or card account";
     if (a.type === "Accounts Receivable" || a.type === "Accounts Payable") return "match it to an invoice or bill instead of booking to A/R or A/P";
   }
+  if (d.kind === "duplicate" && !it.singleLine) return "only a single-line feed entry can be removed as a duplicate";
   if (d.kind === "invoice" && (!d.invoiceId || !d.customerId || it.txnType !== "Deposit" || !it.singleLine)) return "this deposit can't be matched to an invoice";
   if (d.kind === "bill" && (!d.billId || !d.vendorRefId || it.txnType !== "Purchase" || !it.singleLine || it.direction !== "out")) return "this payment can't be matched to a bill";
+  return null;
+}
+function classProblem(d: Decision, cfg: ClientConfig, cat: Catalog): string | null {
+  if (!cfg.classRequired || (d.kind !== "categorize" && d.kind !== "transfer")) return null;
+  const c = d.classId ? cat.classes.find(x => x.id === d.classId) : undefined;
+  if (!c) return "this client requires a class on every line";
+  if (placeholderClass(c.name)) return `"${c.name}" doesn't count as a class for this client`;
   return null;
 }
 function summarize(d: Decision, it: BankItem, accounts: Map<string, Account>, cat: Catalog): string {
   const money = `$${it.amount.toFixed(2)} ${it.direction === "in" ? "in to" : "out of"} ${it.bankAccountName} on ${it.date}`;
   if (d.kind === "categorize") return `${money} booked to ${accounts.get(d.accountId!)?.name ?? "?"}${d.classId ? ` (${cat.classes.find(c => c.id === d.classId)?.name ?? "class"})` : ""}`;
-  if (d.kind === "transfer") return `${money} recorded as a transfer to ${accounts.get(d.accountId!)?.name ?? "?"}`;
+  if (d.kind === "transfer") return `${money} booked to ${accounts.get(d.accountId!)?.name ?? "?"}${d.classId ? ` (${cat.classes.find(c => c.id === d.classId)?.name ?? "class"})` : ""}`;
+  if (d.kind === "duplicate") return `${money}: removed the bank feed's duplicate copy of an entry an integration had already booked`;
   if (d.kind === "invoice") return `${money} received as payment of an invoice from ${cat.customers.find(c => c.id === d.customerId)?.name ?? "customer"}`;
   return `${money} recorded as payment of a bill from ${cat.vendors.find(v => v.id === d.vendorRefId)?.name ?? "vendor"}`;
 }
@@ -185,6 +217,17 @@ async function undo(tenant: Tenant, companyId: string, actionId: string): Promis
   if (!a || a.status !== "done") throw new AccountingError(409, "not_undoable", "Only a posted action can be undone.");
   const q = await clientFor(tenant, companyId);
   const closeDate = await q.bookCloseDate().catch(() => null);
+  if (a.kind === "recognition") {
+    const je = (a.state as { journalId?: string }).journalId;
+    const plan = a.plan as { row: RecognitionRow };
+    const closeD = await q.bookCloseDate().catch(() => null);
+    if (closeD && plan.row.monthEnd <= closeD) throw new AccountingError(409, "closed", `The books are closed through ${closeD}; reopen the period in QuickBooks to undo this.`);
+    if (!je) throw new AccountingError(409, "not_undoable", "This entry wasn't created, so there is nothing to undo.");
+    const cur = await q.read("journalentry", je);
+    await q.remove("journalentry", { Id: je, SyncToken: String(cur.SyncToken) }, rid(actionId, "rj"));
+    await markUndone(org, actionId, tenant.userId);
+    return "Undone. The recognition entry was deleted.";
+  }
   const it = (a.plan as { item: BankItem }).item, d = (a.plan as { decision: Decision }).decision, st = a.state;
   if (closeDate && it.date <= closeDate) throw new AccountingError(409, "closed", `The books are closed through ${closeDate}; reopen the period in QuickBooks to undo this.`);
   const r = await undoSteps(q, actionId, a.kind as Decision["kind"], it, d, st);
@@ -208,6 +251,17 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("suggestMapping") }).strict(),
   z.object({ action: z.literal("saveMapping"), entries: z.array(z.object({ categoryId: z.string().uuid(), accountId: z.string().max(40).nullable(), confirmed: z.boolean() }).strict()).min(1).max(300) }).strict(),
   z.object({ action: z.literal("runTest") }).strict(),
+  z.object({ action: z.literal("profileSources") }).strict(),
+  z.object({ action: z.literal("recognitionCheck") }).strict(),
+  z.object({ action: z.literal("postRecognition"), rows: z.array(z.object({ deferralId: z.string().max(40), receiptId: z.string().max(40), month: z.string().regex(/^\d{4}-\d{2}$/) }).strict()).min(1).max(36) }).strict(),
+  z.object({ action: z.literal("saveConfig"), config: z.object({
+    sources: z.array(z.enum(["feed", "manual", ...SOURCES.map(x => x.key)] as [string, ...string[]])).max(20),
+    ownedAccounts: z.array(z.string().max(40)).max(100), classRequired: z.boolean(), accountClasses: z.record(z.string().max(40), z.string().max(40)),
+    transferMode: z.enum(["clearing", "perSide"]),
+    interco: z.array(z.object({ payerClassId: z.string().max(40), payeeClassId: z.string().max(40), dueToAccountId: z.string().max(40), dueFromAccountId: z.string().max(40) }).strict()).max(100),
+    deferrals: z.array(z.object({ id: z.string().min(1).max(40), name: z.string().trim().min(2).max(80), contains: z.string().trim().min(3).max(120), deferredAccountId: z.string().max(40),
+      incomeAccountId: z.string().max(40), classId: z.string().max(40), months: z.number().int().min(1).max(36) }).strict()).max(50).default([]),
+  }).strict() }).strict(),
   z.object({ action: z.literal("completeSetup"), done: z.boolean() }).strict(),
   z.object({ action: z.literal("saveCategory"), id: z.string().uuid().optional(), name: z.string().trim().min(2).max(80), kind: z.enum(["income", "cogs", "expense", "other", "balance"]),
     direction: z.enum(["in", "out", "both"]), line: z.string().trim().min(2).max(80), synonyms: z.array(z.string().trim().min(2).max(60)).max(30), active: z.boolean() }).strict(),
@@ -225,6 +279,9 @@ export async function booksAction(tenant: Tenant, companyId: string, raw: unknow
   else if (a.action === "undo") message = await undo(tenant, companyId, a.actionId);
   else if (a.action === "suggestMapping") message = await proposeMapping(tenant, companyId);
   else if (a.action === "runTest") message = await runAccuracyTest(tenant, companyId);
+  else if (a.action === "profileSources") message = await verifySources(tenant, companyId);
+  else if (a.action === "recognitionCheck") message = (await checkRecognition(tenant, companyId)).message;
+  else if (a.action === "postRecognition") message = await postRecognition(tenant, companyId, a.rows);
   else {
     requireConnectionManager(tenant);
     if (a.action === "dismiss") message = `Dismissed ${await setItemStatus(org, companyId, a.ids, "dismissed", "Dismissed")}. They stay in uncategorized in QuickBooks.`;
@@ -235,6 +292,17 @@ export async function booksAction(tenant: Tenant, companyId: string, raw: unknow
       if (a.entries.some(e => e.accountId && !known.has(e.accountId))) throw new AccountingError(400, "invalid_account", "Choose accounts from the list.");
       await saveMapping(org, companyId, a.entries.map(e => ({ ...e, source: "user" as const, confidence: 1, reason: "Set by you" })), false);
       message = `Mapping saved (${a.entries.length} categor${a.entries.length === 1 ? "y" : "ies"}).`;
+    }
+    else if (a.action === "saveConfig") {
+      const s = await getSettings(org, companyId);
+      if (!s.catalog) throw new AccountingError(409, "not_scanned", "Read QuickBooks first.");
+      const accIds = new Set(s.catalog.accounts.map(x => x.id)), clsIds = new Set(s.catalog.classes.map(x => x.id));
+      const c = a.config;
+      const bad = [...c.ownedAccounts, ...Object.keys(c.accountClasses), ...c.interco.flatMap(i => [i.dueToAccountId, i.dueFromAccountId]), ...c.deferrals.flatMap(d => [d.deferredAccountId, d.incomeAccountId])].some(id => !accIds.has(id))
+        || [...Object.values(c.accountClasses), ...c.interco.flatMap(i => [i.payerClassId, i.payeeClassId]), ...c.deferrals.map(d => d.classId)].some(id => !clsIds.has(id));
+      if (bad) throw new AccountingError(400, "invalid_config", "Choose accounts and classes from the lists.");
+      await saveClientConfig(org, companyId, { config: c as ClientConfig });
+      message = "Client rules saved. They apply from the next check of QuickBooks.";
     }
     else if (a.action === "completeSetup") { await saveSetupState(org, companyId, { completed: a.done }); message = a.done ? "Setup marked complete. The review queue is ready." : "Setup reopened."; }
     else if (a.action === "saveCategory") { await saveCategory(org, a); message = a.id ? "Category updated for the whole firm." : "Category added for the whole firm. Map it for each client under Setup."; }
@@ -300,4 +368,62 @@ async function runAccuracyTest(tenant: Tenant, companyId: string): Promise<strin
   await saveSetupState(org, companyId, { accuracy: r });
   if (!r.lines) return "No categorized bank or card lines in the last 90 days to test against.";
   return `Tested ${r.lines} lines from the last 90 days: ${r.suggested} got a suggestion, ${r.correct} matched how they were actually booked (${Math.round((r.correct / r.lines) * 100)}%).`;
+}
+
+/** Counts each source's fingerprints per bank and card account over the last 12 months. */
+async function verifySources(tenant: Tenant, companyId: string): Promise<string> {
+  requireConnectionManager(tenant);
+  const org = tenant.organizationId;
+  const s = await getSettings(org, companyId);
+  if (!s.catalog) throw new AccountingError(409, "not_scanned", "Read QuickBooks first.");
+  const q = await clientFor(tenant, companyId);
+  const since = daysAgo(365);
+  const types = ["Purchase", "Deposit", "BillPayment", "JournalEntry", "Transfer", "CreditCardPayment"];
+  const rows = await Promise.all(types.map(t => q.query(`select * from ${t} where TxnDate >= '${since}'`, 20000).catch(() => [] as Record<string, unknown>[])));
+  const profile = profileSources(types.map((type, i) => ({ type, rows: rows[i]! })), s.catalog.accounts, since);
+  await saveClientConfig(org, companyId, { profile });
+  const found = Object.entries(profile.totals).filter(([k]) => k !== "feed" && k !== "manual").map(([k, n]) => `${k} ${n}`);
+  return `Checked ${Object.values(profile.totals).reduce((a, b) => a + (b ?? 0), 0)} entries on bank and card accounts over 12 months.${found.length ? ` Integrations found: ${found.join(", ")}.` : " No integration fingerprints found."}`;
+}
+
+// ---- deferred fee recognition ----
+async function checkRecognition(tenant: Tenant, companyId: string): Promise<{ message: string; rows: RecognitionRow[]; q: QboClient }> {
+  requireConnectionManager(tenant);
+  const org = tenant.organizationId;
+  const s = await getSettings(org, companyId);
+  if (!s.config.deferrals.length) throw new AccountingError(409, "no_schedules", "Add a deferred fee schedule under Setup → Sources & client rules first.");
+  const q = await clientFor(tenant, companyId);
+  const since = daysAgo(400);
+  const [deposits, journals] = await Promise.all([q.query(`select * from Deposit where TxnDate >= '${since}'`, 20000), q.query(`select * from JournalEntry where TxnDate >= '${since}'`, 20000)]);
+  const rows = recognitionPlan(s.config.deferrals, deposits, journals, day(new Date()));
+  await saveClientConfig(org, companyId, { recognition: { checkedAt: new Date().toISOString(), rows } });
+  const missing = rows.filter(r => r.status === "missing" || r.status === "partial");
+  return { q, rows, message: `Checked ${rows.length} month${rows.length === 1 ? "" : "s"} of recognition: ${rows.filter(r => r.status === "done").length} posted, ${missing.length} missing, ${rows.filter(r => r.status === "upcoming").length} not due yet.` };
+}
+async function postRecognition(tenant: Tenant, companyId: string, wanted: { deferralId: string; receiptId: string; month: string }[]): Promise<string> {
+  const org = tenant.organizationId;
+  const s = await getSettings(org, companyId);
+  const { q, rows } = await checkRecognition(tenant, companyId); // fresh from QuickBooks, so nothing is posted twice
+  const closeDate = await q.bookCloseDate().catch(() => null);
+  let ok = 0; const skipped: string[] = [];
+  for (const w of wanted) {
+    const row = rows.find(r => r.deferralId === w.deferralId && r.receiptId === w.receiptId && r.month === w.month);
+    const d = s.config.deferrals.find(x => x.id === w.deferralId);
+    if (!row || !d) { skipped.push(`${w.month}: not found`); continue; }
+    if (row.status === "done") { skipped.push(`${row.name} ${row.month}: already posted (${row.recognizedBy.join(", ")})`); continue; }
+    if (row.status === "upcoming") { skipped.push(`${row.name} ${row.month}: not due until ${row.monthEnd}`); continue; }
+    if (closeDate && row.monthEnd <= closeDate) { skipped.push(`${row.name} ${row.month}: books closed through ${closeDate}`); continue; }
+    const actionId = await createAction(org, companyId, { itemId: null, kind: "recognition", plan: { row, deferral: d },
+      summary: `${d.name}: recognized ${(row.amount - row.recognized).toFixed(2)} for ${row.month} (receipt of ${row.receiptAmount.toFixed(2)} on ${row.receiptDate})`, approvedBy: tenant.userId });
+    try {
+      const je = await q.create("journalentry", recognitionEntry(d, row), rid(actionId, "j"));
+      await saveActionState(org, actionId, { journalId: String(je.Id) });
+      await finishAction(org, actionId, "done", null); ok++;
+    } catch (e) {
+      const msg = e instanceof QboWriteError ? `QuickBooks: ${e.message}` : "Posting failed.";
+      await finishAction(org, actionId, "failed", msg); skipped.push(`${row.name} ${row.month}: ${msg}`);
+    }
+  }
+  await checkRecognition(tenant, companyId).catch(() => {});
+  return `Posted ${ok} recognition entr${ok === 1 ? "y" : "ies"}.${skipped.length ? ` Skipped: ${skipped.slice(0, 4).join("; ")}${skipped.length > 4 ? ` (+${skipped.length - 4} more)` : ""}.` : ""}`;
 }
