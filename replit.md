@@ -171,6 +171,14 @@ Code: `lib/fpa/engine.ts` (pure), `lib/fpa/output.ts` (model, Sheet tabs, client
 - Budget dependency rules also drive every forecast scenario (as `ratio` account overrides marked "budget rule") unless a scenario sets its own rule for that account. Scenarios can also add ratio rules per account and revenue seasonality (none / last 12 months / manual % per calendar month).
 - Saving or refreshing actuals re-resolves rule lines. Excel import keeps rules on calculated lines and ignores the file's amounts for them. Test: `lib/fpa/drivers.test.ts`.
 
+## Bookkeeping: bank & cards (Accounting workspace)
+
+`/bookkeeping`, `/companies/[companyId]/bookkeeping`, API `/api/companies/[companyId]/bookkeeping` (GET view; POST actions, OWNER/ADMIN).
+- Source: QuickBooks' public API can't read the bank feed's "For review" queue, so each client gets a catch-all bank rule (money out → Uncategorized Expense, money in → Uncategorized Income, auto-confirm). "Check QuickBooks" (`scan`) reads Purchases and Deposits on Bank / Credit Card accounts whose line sits in an uncategorized account (`lib/books/bank.ts`, accounts set in Settings; default: names matching uncategorized / ask my accountant / suspense).
+- Suggestions, in order: firm rules (`books_rules`), transfers (equal opposite amounts across two own accounts within 5 days → both sides to the "Transfers in transit" clearing account; one-sided card/loan payments to the named account), exact-amount matches to one open invoice (deposit) or bill (payment), the client's own last-12-months history (payee / normalized description → account, with confidence), then AI (`lib/books/ai.ts`, Anthropic Messages API, `ANTHROPIC_API_KEY`, model `BOOKS_AI_MODEL` default `claude-haiku-5-5`; only date, amount, description, payee and the chart of accounts are sent; each line is sent once).
+- Nothing posts without approval. Posting (`lib/books/execute.ts`): categorize/transfer = update that line's account (+class, +vendor if none); invoice match = create a Payment for the invoice, then link it into the deposit; bill match = create a BillPayment from that bank/card, then delete the feed's uncategorized expense. Closed periods (QBO book close date) are refused. Writes use QBO `requestid` for idempotency; a failure part-way removes what the action created. Every action stores what it replaced (`books_actions`) and can be undone (refused if QuickBooks shows the line was changed since).
+- Tables (created on first use): `books_settings`, `books_items`, `books_actions`, `books_rules`. Tests: `lib/books/bank.test.ts`, `lib/books/execute.test.ts` (in-memory QuickBooks with sync tokens and request ids).
+
 ## Executive analytics (firm-only)
 
 Reporting → **Executive analytics** (`/analytics`, `/companies/[companyId]/analytics`). One client deep-dive per company, firm staff only (clients never see it).
@@ -182,6 +190,7 @@ Reporting → **Executive analytics** (`/analytics`, `/companies/[companyId]/ana
 
 ## Runtime configuration
 
+- `ANTHROPIC_API_KEY` (secret, optional): AI suggestions in Bookkeeping. Optional `BOOKS_AI_MODEL` overrides the model.
 - `ANALYTICS_CRON_SECRET` (secret, optional): enables the nightly analytics refresh endpoint.
 
 The app must run as a Node.js Next.js server in production; static export cannot serve the OAuth callback or status routes. Configure `QBO_CLIENT_ID`, `QBO_CLIENT_SECRET`, and `QBO_REDIRECT_URI` in the environment, with the redirect URI registered at Intuit matching `/api/qbo/callback`.

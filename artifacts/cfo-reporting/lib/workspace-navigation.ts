@@ -1,5 +1,5 @@
 export type WorkspaceKey = "accounting" | "reporting" | "analytics";
-export type CompanyFeature = "accounts" | "reporting" | "management-pl" | "financial-statements" | "report-packs" | "fpa" | "analytics";
+export type CompanyFeature = "accounts" | "reporting" | "management-pl" | "financial-statements" | "report-packs" | "fpa" | "analytics" | "bookkeeping";
 
 export const storageKey = (scope: string) => `cfo-reporting:company:${scope}`;
 
@@ -8,7 +8,7 @@ export function featureHrefFor(feature: CompanyFeature, companyId?: string | nul
 }
 
 export function companyFeatureFor(path: string): CompanyFeature | null {
-  const match = /^(?:\/companies\/[^/]+)?\/(accounts|reporting|management-pl|financial-statements|report-packs|fpa|analytics)\/?$/.exec(path);
+  const match = /^(?:\/companies\/[^/]+)?\/(accounts|reporting|management-pl|financial-statements|report-packs|fpa|analytics|bookkeeping)\/?$/.exec(path);
   return match ? match[1] as CompanyFeature : null;
 }
 
@@ -18,7 +18,7 @@ export function workspaceForPath(path: string): WorkspaceKey | null {
   const feature = companyFeatureFor(path);
   if (feature === "management-pl" || feature === "reporting" || feature === "financial-statements" || feature === "report-packs" || feature === "fpa") return "reporting";
   if (feature === "analytics") return "analytics";
-  if (feature === "accounts" || path === "/companies" || path.startsWith("/companies/")) return "accounting";
+  if (feature === "accounts" || feature === "bookkeeping" || path === "/companies" || path.startsWith("/companies/")) return "accounting";
   return null;
 }
 

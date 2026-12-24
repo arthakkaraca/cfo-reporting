@@ -10,7 +10,7 @@ const SOON: string[] = []; // Cash flow (Report Packs) and budget vs variance (F
 export function WorkspaceLanding() {
   const { selectedCompany } = useWorkspace();
   const cards = [
-    { key: "accounting", title: "Accounting", text: "Companies, QuickBooks synchronization and the chart of accounts that feeds everything else." },
+    { key: "accounting", title: "Accounting", text: "Companies, QuickBooks synchronization, the chart of accounts, and bank and card bookkeeping." },
     { key: "reporting", title: "Reporting", text: "Map accounts to reporting lines and review the Management P&L for each company." },
     { key: "analytics", title: "Analytics", text: "Health score, alerts, 24-month trends and ratios, revenue and expense drill-downs, and benchmarks for each client." },
   ];
@@ -37,6 +37,7 @@ export function WorkspaceOverview({ workspace }: { workspace: WorkspaceKey }) {
     <div className="wo-grid">
       <Link href="/companies" className="wo-card" data-testid="link-accounting-companies"><h2>Companies</h2><p>Connect QuickBooks and synchronize each company from its detail page. Review connection status and last sync.</p><span className="wo-open">Open Companies <span aria-hidden="true">&rarr;</span></span></Link>
       <Link href={featureHref("accounts")} className="wo-card" data-testid="link-accounting-accounts"><h2>Chart of Accounts</h2><p>Accounts synchronized from QuickBooks, ready to be organized for reporting.{selectedCompany ? "" : " Select a company to open its chart."}</p><span className="wo-open">Open Chart of Accounts <span aria-hidden="true">&rarr;</span></span></Link>
+      <Link href={featureHref("bookkeeping")} className="wo-card" data-testid="link-accounting-bookkeeping"><h2>Bookkeeping: Bank &amp; Cards</h2><p>Review what the bank and card feeds left uncategorized: suggestions from the client&apos;s history, transfers, invoice and bill matches, and AI. Nothing posts until you approve it.</p><span className="wo-open">Open Bookkeeping <span aria-hidden="true">&rarr;</span></span></Link>
     </div>
   </div>;
   if (workspace === "reporting") return <div className="wo-page">

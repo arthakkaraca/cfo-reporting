@@ -18,7 +18,7 @@ export default clerkMiddleware(
       pathname === "/companies" || pathname.startsWith("/companies/");
     const isWorkspacePage =
       pathname === "/workspaces" || pathname.startsWith("/workspaces/") ||
-      pathname === "/report-packs" || pathname === "/fpa" || pathname === "/analytics" || pathname === "/home" ||
+      pathname === "/report-packs" || pathname === "/fpa" || pathname === "/analytics" || pathname === "/bookkeeping" || pathname === "/home" ||
       pathname === "/portal" || pathname.startsWith("/portal/");
     const isQboApi =
       pathname === "/api/qbo" || pathname.startsWith("/api/qbo/") ||

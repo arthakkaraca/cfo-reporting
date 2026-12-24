@@ -73,6 +73,7 @@ export default function ApplicationShell({ organizationName, companies, selectio
           {workspace === "accounting" && <>
             {link("companies", "Companies", "/companies", companiesActive)}
             {link("accounts", "Chart of Accounts", featureHref("accounts"), feature === "accounts")}
+            {link("bookkeeping", "Bookkeeping: Bank & Cards", featureHref("bookkeeping"), feature === "bookkeeping")}
           </>}
           {workspace === "reporting" && <>
             {link("report-packs", "Report Packs (Google Sheets)", featureHref("report-packs"), feature === "report-packs")}
