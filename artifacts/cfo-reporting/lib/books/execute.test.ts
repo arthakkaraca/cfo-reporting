@@ -101,6 +101,14 @@ const line = (o: Obj, k: string) => ((o.Line as Obj[])[0]![k] as { AccountRef: {
     assert.equal(f.db.purchase!.size, 1); assert.equal(u.itemStatus, "resolved");
     assert.equal(line([...f.db.purchase!.values()][0]!, "AccountBasedExpenseLineDetail"), "90");
   }
+  // an Expensify entry is final: neither recoded nor removed
+  {
+    const exp = { ...purchase, PrivateNote: "Imported from Expensify. Report: https://www.expensify.com/report?reportID=42" };
+    const f = fakeQbo({ purchase: [exp] });
+    await assert.rejects(execute(f.q, "a7a7a7a7-0000-0000-0000-000000000001", { id: "x", kind: "duplicate" }, item("p1"), unc, {}, async () => {}), /final/);
+    await assert.rejects(execute(f.q, "a7a7a7a7-0000-0000-0000-000000000002", { id: "x", kind: "categorize", accountId: "60" }, item("p1"), unc, {}, async () => {}), /final/);
+    assert.equal(f.db.purchase!.size, 1); assert.equal(line([...f.db.purchase!.values()][0]!, "AccountBasedExpenseLineDetail"), "90");
+  }
   // a repeated request id does not post twice
   {
     const f = fakeQbo({ deposit: [deposit] });

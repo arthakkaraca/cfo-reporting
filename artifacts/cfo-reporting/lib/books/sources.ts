@@ -311,3 +311,9 @@ export function detectDeferrals(accounts: Account[]): { deferredAccountId: strin
   }
   return out;
 }
+
+/** Entries an integration (Expensify, Rippling, Bill.com, FlowFI…) created are final: the app never recodes, matches or deletes them. */
+export function finalSource(t: Obj, txnType: string): string | null {
+  const src = detectSource(t, txnType);
+  return src === "feed" || src === "manual" ? null : SOURCE_LABEL[src];
+}

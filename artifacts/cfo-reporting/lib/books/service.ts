@@ -8,7 +8,7 @@ import { AccountingError } from "../accounting/errors";
 import { connectionIdentity } from "../financial/service";
 import { aiAvailable, aiSuggest, callModel } from "./ai";
 import { AI_MAP_SYSTEM, aiMapMessage, parseAiMap } from "./ai-prompt";
-import { deferralReceipts, recognitionEntry, recognitionPlan, type RecognitionRow, applyClassDefaults, findDuplicates, integrationEntries, postedDuplicates, perSideTransfers, placeholderClass, profileSources, SOURCES, type ClientConfig, type Profile } from "./sources";
+import { finalSource, deferralReceipts, recognitionEntry, recognitionPlan, type RecognitionRow, applyClassDefaults, findDuplicates, integrationEntries, postedDuplicates, perSideTransfers, placeholderClass, profileSources, SOURCES, type ClientConfig, type Profile } from "./sources";
 import { accuracyTest, suggestMapping, suggestWithFirm, type Accuracy, type Category, type FirmRule, type MapEntry } from "./categories";
 import { defaultUncategorized, isBankish, itemsFrom, itemsFromWhere, learnHistory, normalizeDesc, openDocs, StaleItemError, toAccount, type Account, type BankItem } from "./bank";
 import { qboClient, QboWriteError, type QboClient } from "./qbo-client";
@@ -75,7 +75,8 @@ async function scan(tenant: Tenant, companyId: string): Promise<string> {
     const since = daysAgo(historyStale ? Math.max(365, s.lookbackDays) : s.lookbackDays);
     const [purchases, deposits] = await Promise.all([q.query(`select * from Purchase where TxnDate >= '${since}'`, 20000), q.query(`select * from Deposit where TxnDate >= '${since}'`, 20000)]);
     const from = daysAgo(s.lookbackDays);
-    const items = [...itemsFrom("Purchase", purchases, accounts, unc), ...itemsFrom("Deposit", deposits, accounts, unc)].filter(i => i.date >= from);
+    // Entries from integrations (Expensify, Rippling, Bill.com…) are final: they never enter the review queue.
+    const items = [...itemsFrom("Purchase", purchases.filter(t => !finalSource(t, "Purchase")), accounts, unc), ...itemsFrom("Deposit", deposits.filter(t => !finalSource(t, "Deposit")), accounts, unc)].filter(i => i.date >= from);
     const history = historyStale ? learnHistory(purchases, deposits, accounts, unc) : s.history!;
     const feedAccounts = new Set([...purchases.map(p => ref(p.AccountRef)?.value), ...deposits.map(d => ref(d.DepositToAccountRef)?.value)]
       .filter((x): x is string => !!x && accounts.some(a => a.id === x && isBankish(a))));

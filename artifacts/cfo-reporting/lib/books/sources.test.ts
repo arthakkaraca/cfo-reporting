@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { itemsFrom, itemsFromWhere, toAccount, type Suggestion } from "./bank";
-import { applyClassDefaults, deferralReceipts, detectDeferrals, recognitionEntry, recognitionPlan, postedDuplicates, defaultConfig, detectIntercoAccounts, detectSource, findDuplicates, guessClass, integrationEntries, perSideTransfers, placeholderClass, profileSources, type ClientConfig } from "./sources";
+import { finalSource, applyClassDefaults, deferralReceipts, detectDeferrals, recognitionEntry, recognitionPlan, postedDuplicates, defaultConfig, detectIntercoAccounts, detectSource, findDuplicates, guessClass, integrationEntries, perSideTransfers, placeholderClass, profileSources, type ClientConfig } from "./sources";
 const A = (Id: string, Name: string, AccountType: string, CurrentBalance?: number) => toAccount({ Id, Name, AccountType, Active: true, CurrentBalance });
 const accounts = [A("211", "Chase - XPV Mgmt (7981)", "Bank"), A("212", "Chase - HartBeat Mgmt (7229)", "Bank"), A("267", "Chase CC 9009", "Credit Card"),
   A("90", "Uncategorized Expense", "Expense"), A("91", "Uncategorized Income", "Income"), A("154", "Salaries & Wages", "Expense"), A("122", "Software & Apps", "Expense"),
@@ -119,4 +119,7 @@ assert.deepEqual(entry.Line.map(l => [l.JournalEntryLineDetail.PostingType, l.Jo
 const dd = detectDeferrals([...fa, A("276", "Deferred Mgmt Fees - HBV I LP", "Other Current Liability"), A("278", "Mgmt Fee Income - HB Mgmt", "Income")]);
 assert.equal(dd.find(x => x.deferredAccountId === "300")?.incomeAccountId, "286");
 assert.equal(dd.find(x => x.deferredAccountId === "1150040042")?.incomeAccountId, "290");
+// ---- Expensify entries are final
+assert.equal(finalSource({ PrivateNote: "Imported from Expensify. Report: https://www.expensify.com/report?reportID=1", Line: [] }, "Purchase"), "Expensify");
+assert.equal(finalSource({ PrivateNote: "", Line: [{ Description: "AMAZON MKTPL" }] }, "Purchase"), null);
 console.log("PASS books sources, classes, per-side transfers and duplicates");

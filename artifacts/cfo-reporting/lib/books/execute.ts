@@ -1,6 +1,7 @@
 // Posting and undo steps for approved bank lines. Works against any QuickBooks-like client, so it can be tested with a fake.
 import { billPaymentFor, depositLinkingPayment, paymentForInvoice, recodeLine, recreatable, restoreLine, StaleItemError, type BankItem } from "./bank";
 import { AccountingError } from "../accounting/errors";
+import { finalSource } from "./sources";
 type Obj = Record<string, unknown>;
 type Entity = "purchase" | "deposit" | "payment" | "billpayment";
 export type BooksClient = {
@@ -15,9 +16,14 @@ const ref = (v: unknown) => (v && typeof v === "object" && typeof (v as { value?
 const entityOf = (it: BankItem) => (it.txnType === "Purchase" ? "purchase" : "deposit") as "purchase" | "deposit";
 const rid = (actionId: string, step: string) => `${actionId.replace(/-/g, "").slice(0, 24)}${step}`;
 
+function guardFinal(txn: Obj, it: BankItem) {
+  const src = finalSource(txn, it.txnType);
+  if (src) throw new AccountingError(409, "final_entry", `This entry came from ${src}, and entries from ${src} are final, so it wasn't changed.`);
+}
 export async function execute(q: BooksClient, actionId: string, d: Decision, it: BankItem, unc: Set<string>, state: Obj, save: () => Promise<void>) {
   if (d.kind === "categorize" || d.kind === "transfer") {
     const txn = await q.read(entityOf(it), it.txnId);
+    guardFinal(txn, it);
     const next = recodeLine(txn, it, { accountId: d.accountId!, classId: d.classId ?? null, vendorId: d.kind === "categorize" ? d.vendorId ?? null : null }, unc);
     state.originalLine = ((txn.Line as Obj[]) ?? []).find(l => String(l.Id) === it.lineId) ?? null;
     state.setVendor = it.txnType === "Purchase" && !!d.vendorId && !ref(txn.EntityRef);
@@ -28,6 +34,7 @@ export async function execute(q: BooksClient, actionId: string, d: Decision, it:
   if (d.kind === "duplicate") {
     // Remove the feed's copy of an entry an integration already booked. The full copy is kept for undo.
     const txn = await q.read(entityOf(it), it.txnId);
+    guardFinal(txn, it); // only the feed's copy is ever removed, never the integration's entry
     const lines = ((txn.Line as Obj[]) ?? []).filter(l => l.DetailType === "AccountBasedExpenseLineDetail" || l.DetailType === "DepositLineDetail");
     if (lines.length !== 1) throw new StaleItemError();
     recodeLine(txn, it, { accountId: "0" }, new Set([...unc, it.uncategorizedAccountId])); // throws if the line changed since review
@@ -37,6 +44,7 @@ export async function execute(q: BooksClient, actionId: string, d: Decision, it:
     return;
   }
   if (d.kind === "invoice") {
+    guardFinal(await q.read("deposit", it.txnId), it);
     const payment = await q.create("payment", paymentForInvoice(it, { kind: "invoice", invoiceId: d.invoiceId!, customerId: d.customerId!, docNumber: null, confidence: 1, source: "match", reason: "" }), rid(actionId, "p"));
     state.paymentId = String(payment.Id); await save();
     const dep = await q.read("deposit", it.txnId);
@@ -47,6 +55,7 @@ export async function execute(q: BooksClient, actionId: string, d: Decision, it:
   }
   // bill: record a bill payment from this bank or card, then remove the feed's uncategorized expense it replaces.
   const txn = await q.read("purchase", it.txnId);
+  guardFinal(txn, it);
   const lines = ((txn.Line as Obj[]) ?? []).filter(l => l.DetailType === "AccountBasedExpenseLineDetail" || l.DetailType === "ItemBasedExpenseLineDetail");
   if (lines.length !== 1) throw new StaleItemError();
   recodeLine(txn, it, { accountId: "0" }, unc); // throws if the line changed
