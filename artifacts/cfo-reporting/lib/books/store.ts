@@ -1,6 +1,7 @@
 import "server-only";
 import { pool } from "@workspace/db";
 import type { Account, BankItem, HistoryModel, Rule, Suggestion } from "./bank";
+import { DEFAULT_CATEGORIES, DEFAULT_FIRM_RULES, type Accuracy, type Category, type FirmRule, type MapEntry } from "./categories";
 export type Catalog = { accounts: Account[]; classes: { id: string; name: string }[]; vendors: { id: string; name: string }[]; customers: { id: string; name: string }[] };
 
 // Additive bookkeeping tables, created on first use like the other feature tables.
@@ -65,6 +66,43 @@ CREATE TABLE IF NOT EXISTS books_rules (
   created_by text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE books_settings ADD COLUMN IF NOT EXISTS setup_completed_at timestamptz;
+ALTER TABLE books_settings ADD COLUMN IF NOT EXISTS accuracy jsonb;
+CREATE TABLE IF NOT EXISTS books_categories (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL REFERENCES organizations(id),
+  key text NOT NULL,
+  name text NOT NULL,
+  kind text NOT NULL,
+  direction text NOT NULL,
+  line text NOT NULL,
+  synonyms jsonb NOT NULL DEFAULT '[]',
+  position int NOT NULL DEFAULT 0,
+  active boolean NOT NULL DEFAULT true,
+  UNIQUE (organization_id, key)
+);
+CREATE TABLE IF NOT EXISTS books_firm_rules (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL REFERENCES organizations(id),
+  contains text NOT NULL,
+  direction text,
+  category_id uuid NOT NULL REFERENCES books_categories(id) ON DELETE CASCADE,
+  created_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS books_firm_rules_unique ON books_firm_rules (organization_id, lower(contains), coalesce(direction, ''));
+CREATE TABLE IF NOT EXISTS books_category_map (
+  company_id uuid NOT NULL REFERENCES companies(id),
+  organization_id uuid NOT NULL REFERENCES organizations(id),
+  category_id uuid NOT NULL REFERENCES books_categories(id) ON DELETE CASCADE,
+  account_id text,
+  source text NOT NULL,
+  confirmed boolean NOT NULL DEFAULT false,
+  confidence real NOT NULL DEFAULT 0,
+  reason text NOT NULL DEFAULT '',
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (company_id, category_id)
+);
 `;
 let ready: Promise<void> | null = null;
 export function ensureBooksSchema(): Promise<void> {
@@ -82,14 +120,14 @@ export function ensureBooksSchema(): Promise<void> {
 }
 
 export type Settings = { uncategorizedIds: string[] | null; clearingAccountId: string | null; lookbackDays: number; aiEnabled: boolean;
-  history: HistoryModel | null; historyAt: string | null; catalog: Catalog | null; scannedAt: string | null; scanStartedAt: string | null; scanError: string | null };
+  history: HistoryModel | null; historyAt: string | null; catalog: Catalog | null; setupCompletedAt: string | null; accuracy: Accuracy | null; scannedAt: string | null; scanStartedAt: string | null; scanError: string | null };
 const iso = (d: Date | null | undefined) => d?.toISOString() ?? null;
 export async function getSettings(org: string, company: string): Promise<Settings> {
   await ensureBooksSchema();
   const { rows } = await pool.query("SELECT * FROM books_settings WHERE organization_id = $1 AND company_id = $2", [org, company]);
   const r = rows[0];
   return { uncategorizedIds: r?.uncategorized_ids ?? null, clearingAccountId: r?.clearing_account_id ?? null, lookbackDays: r?.lookback_days ?? 90, aiEnabled: r?.ai_enabled ?? true,
-    history: r?.history ?? null, historyAt: iso(r?.history_at), catalog: r?.catalog ?? null, scannedAt: iso(r?.scanned_at), scanStartedAt: iso(r?.scan_started_at), scanError: r?.scan_error ?? null };
+    history: r?.history ?? null, historyAt: iso(r?.history_at), catalog: r?.catalog ?? null, setupCompletedAt: iso(r?.setup_completed_at), accuracy: r?.accuracy ?? null, scannedAt: iso(r?.scanned_at), scanStartedAt: iso(r?.scan_started_at), scanError: r?.scan_error ?? null };
 }
 export async function saveSettings(org: string, company: string, s: Partial<Pick<Settings, "uncategorizedIds" | "clearingAccountId" | "lookbackDays" | "aiEnabled">>) {
   await ensureBooksSchema();
@@ -211,4 +249,77 @@ export async function addRule(org: string, company: string, r: Omit<Rule, "id">,
 }
 export async function deleteRule(org: string, company: string, id: string) {
   await pool.query("DELETE FROM books_rules WHERE organization_id = $1 AND company_id = $2 AND id = $3", [org, company, id]);
+}
+
+// ---- firm categories, firm rules, client mapping ----
+/** Seeds the draft category list and starter vendor rules the first time a firm uses Bookkeeping (never again after that). */
+export async function ensureFirmLibrary(org: string, by: string) {
+  await ensureBooksSchema();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('books-library:' || $1))", [org]);
+    const { rows } = await client.query("SELECT count(*)::int AS n FROM books_categories WHERE organization_id = $1", [org]);
+    if (rows[0].n === 0) {
+      for (const [i, [key, name, kind, direction, line, synonyms]] of DEFAULT_CATEGORIES.entries())
+        await client.query("INSERT INTO books_categories (organization_id, key, name, kind, direction, line, synonyms, position) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", [org, key, name, kind, direction, line, JSON.stringify(synonyms), i * 10]);
+      for (const [contains, direction, key] of DEFAULT_FIRM_RULES)
+        await client.query(`INSERT INTO books_firm_rules (organization_id, contains, direction, category_id, created_by)
+          SELECT $1, $2, $3, id, $5 FROM books_categories WHERE organization_id = $1 AND key = $4 ON CONFLICT DO NOTHING`, [org, contains, direction, key, by]);
+    }
+    await client.query("COMMIT");
+  } catch (e) { await client.query("ROLLBACK").catch(() => {}); throw e; }
+  finally { client.release(); }
+}
+export async function listCategories(org: string): Promise<Category[]> {
+  const { rows } = await pool.query("SELECT * FROM books_categories WHERE organization_id = $1 ORDER BY position, name", [org]);
+  return rows.map(r => ({ id: r.id, key: r.key, name: r.name, kind: r.kind, direction: r.direction, line: r.line, synonyms: r.synonyms ?? [], position: r.position, active: r.active }));
+}
+export async function saveCategory(org: string, c: { id?: string; name: string; kind: string; direction: string; line: string; synonyms: string[]; active: boolean }) {
+  if (c.id) {
+    await pool.query("UPDATE books_categories SET name = $3, kind = $4, direction = $5, line = $6, synonyms = $7, active = $8 WHERE organization_id = $1 AND id = $2",
+      [org, c.id, c.name, c.kind, c.direction, c.line, JSON.stringify(c.synonyms), c.active]);
+  } else {
+    const key = `custom_${Date.now().toString(36)}`;
+    await pool.query(`INSERT INTO books_categories (organization_id, key, name, kind, direction, line, synonyms, position)
+      VALUES ($1,$2,$3,$4,$5,$6,$7, COALESCE((SELECT max(position) + 10 FROM books_categories WHERE organization_id = $1), 0))`, [org, key, c.name, c.kind, c.direction, c.line, JSON.stringify(c.synonyms)]);
+  }
+}
+export async function listFirmRules(org: string): Promise<(FirmRule & { createdAt: string })[]> {
+  const { rows } = await pool.query("SELECT * FROM books_firm_rules WHERE organization_id = $1 ORDER BY lower(contains)", [org]);
+  return rows.map(r => ({ id: r.id, contains: r.contains, direction: r.direction, categoryId: r.category_id, createdAt: r.created_at.toISOString() }));
+}
+export async function addFirmRule(org: string, r: { contains: string; direction: string | null; categoryId: string }, by: string): Promise<boolean> {
+  const { rowCount } = await pool.query(`INSERT INTO books_firm_rules (organization_id, contains, direction, category_id, created_by)
+    SELECT $1, $2, $3, id, $5 FROM books_categories WHERE organization_id = $1 AND id = $4 ON CONFLICT DO NOTHING`, [org, r.contains, r.direction, r.categoryId, by]);
+  return (rowCount ?? 0) > 0;
+}
+export async function deleteFirmRule(org: string, id: string) { await pool.query("DELETE FROM books_firm_rules WHERE organization_id = $1 AND id = $2", [org, id]); }
+export async function getMapping(org: string, company: string): Promise<Map<string, MapEntry>> {
+  const { rows } = await pool.query("SELECT * FROM books_category_map WHERE organization_id = $1 AND company_id = $2", [org, company]);
+  return new Map(rows.map(r => [r.category_id as string, { categoryId: r.category_id, accountId: r.account_id, source: r.source, confirmed: r.confirmed, confidence: r.confidence, reason: r.reason } as MapEntry]));
+}
+/** Saves mapping entries. Suggestions never overwrite an entry a person confirmed. */
+export async function saveMapping(org: string, company: string, entries: MapEntry[], fromSuggestion: boolean) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    for (const e of entries) {
+      await client.query(`INSERT INTO books_category_map (company_id, organization_id, category_id, account_id, source, confirmed, confidence, reason)
+        SELECT $2, $1, id, $4, $5, $6, $7, $8 FROM books_categories WHERE organization_id = $1 AND id = $3
+        ON CONFLICT (company_id, category_id) DO UPDATE SET account_id = EXCLUDED.account_id, source = EXCLUDED.source, confirmed = EXCLUDED.confirmed,
+          confidence = EXCLUDED.confidence, reason = EXCLUDED.reason, updated_at = now()
+        WHERE books_category_map.organization_id = $1 AND (NOT $9 OR NOT books_category_map.confirmed)`,
+        [org, company, e.categoryId, e.accountId, e.source, e.confirmed, e.confidence, e.reason, fromSuggestion]);
+    }
+    await client.query("COMMIT");
+  } catch (e) { await client.query("ROLLBACK").catch(() => {}); throw e; }
+  finally { client.release(); }
+}
+export async function saveSetupState(org: string, company: string, s: { accuracy?: Accuracy; completed?: boolean }) {
+  await ensureBooksSchema();
+  await pool.query(`INSERT INTO books_settings (company_id, organization_id, accuracy, setup_completed_at) VALUES ($2, $1, $3, CASE WHEN $4 THEN now() END)
+    ON CONFLICT (company_id) DO UPDATE SET accuracy = COALESCE($3, books_settings.accuracy),
+      setup_completed_at = CASE WHEN $4 IS NULL THEN books_settings.setup_completed_at WHEN $4 THEN now() ELSE NULL END
+    WHERE books_settings.organization_id = $1`, [org, company, s.accuracy ? JSON.stringify(s.accuracy) : null, s.completed ?? null]);
 }

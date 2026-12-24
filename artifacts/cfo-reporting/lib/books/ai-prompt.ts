@@ -40,3 +40,24 @@ export function parseAiReply(text: string, items: BankItem[], allowed: Account[]
   }
   return out;
 }
+
+// ---- mapping firm categories to a client's accounts ----
+export const AI_MAP_SYSTEM = `You map a bookkeeping firm's standard categories to one client's chart of accounts.
+For each category, pick the single client account where that kind of transaction belongs, or null if none fits.
+Use only account ids from the list. Several categories may share one account (e.g. Meals and Travel both to "Travel & Entertainment").
+Reply with JSON only: {"results":[{"c":"<category id>","accountId":"<id or null>","reason":"<at most 12 words>"}]}`;
+export function aiMapMessage(categories: { id: string; name: string; line: string }[], accounts: Account[]) {
+  return `Categories (id, name, reporting line):\n${categories.map(c => `${c.id}\t${c.name}\t${c.line}`).join("\n")}\n\nClient accounts (id, name, type):\n${accounts.map(a => `${a.id}\t${a.fullName}\t${a.type}`).join("\n")}`;
+}
+export function parseAiMap(text: string, categoryIds: Set<string>, accounts: Account[]): Map<string, { accountId: string; reason: string }> {
+  const out = new Map<string, { accountId: string; reason: string }>();
+  const start = text.indexOf("{"), end = text.lastIndexOf("}");
+  if (start < 0 || end <= start) return out;
+  let data: unknown; try { data = JSON.parse(text.slice(start, end + 1)); } catch { return out; }
+  const ok = new Set(accounts.map(a => a.id));
+  for (const r of ((data as { results?: unknown }).results ?? []) as Record<string, unknown>[]) {
+    const c = typeof r.c === "string" ? r.c : "", id = typeof r.accountId === "string" ? r.accountId : "";
+    if (categoryIds.has(c) && ok.has(id) && !out.has(c)) out.set(c, { accountId: id, reason: typeof r.reason === "string" ? r.reason.slice(0, 120) : "AI suggestion" });
+  }
+  return out;
+}

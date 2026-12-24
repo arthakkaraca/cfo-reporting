@@ -4,23 +4,24 @@ import type { BooksView } from "@/lib/books/service";
 import type { Account, Suggestion } from "@/lib/books/bank";
 import "./fpa.css";
 import "./bookkeeping.css";
+import { LibraryTab, SetupTab } from "./bookkeeping-setup";
 
 type Row = BooksView["items"][number];
-type Draft = { kind: "categorize" | "transfer" | "invoice" | "bill"; accountId: string; classId: string; vendorId: string; remember: boolean };
+type Draft = { kind: "categorize" | "transfer" | "invoice" | "bill"; accountId: string; classId: string; vendorId: string; remember: string }; // remember: "" | "client" | "firm:<categoryId>"
 const TYPE_ORDER = ["Income", "Other Income", "Cost of Goods Sold", "Expense", "Other Expense", "Bank", "Credit Card", "Other Current Asset", "Fixed Asset", "Other Asset", "Other Current Liability", "Long Term Liability", "Equity"];
 const FILTERS = [["ready", "Ready to approve"], ["needs", "Needs you"], ["transfer", "Transfers"], ["match", "Invoice & bill matches"], ["failed", "Failed"], ["all", "All open"], ["dismissed", "Dismissed"]] as const;
 type Filter = (typeof FILTERS)[number][0];
 const money = (n: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2 }).format(n);
 const draftFrom = (s: Suggestion | null): Draft => ({ kind: s?.kind ?? "categorize", accountId: s && (s.kind === "categorize" || s.kind === "transfer") ? s.accountId : "",
-  classId: s?.kind === "categorize" ? s.classId ?? "" : "", vendorId: s?.kind === "categorize" ? s.vendorId ?? "" : "", remember: false });
-const sourceLabel = (s: Suggestion) => (s.source === "rule" ? "Your rule" : s.source === "history" ? "History" : s.source === "ai" ? "AI" : s.source === "transfer" ? "Transfer" : "Match");
+  classId: s?.kind === "categorize" ? s.classId ?? "" : "", vendorId: s?.kind === "categorize" ? s.vendorId ?? "" : "", remember: "" });
+const sourceLabel = (s: Suggestion) => (s.source === "rule" ? "Client rule" : s.source === "firm" ? "Firm rule" : s.source === "history" ? "History" : s.source === "ai" ? "AI" : s.source === "transfer" ? "Transfer" : "Match");
 
 export default function Bookkeeping({ initial }: { initial: BooksView }) {
   const [view, setView] = useState(initial);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [tab, setTab] = useState<"queue" | "history" | "rules" | "settings">("queue");
+  const [tab, setTab] = useState<"setup" | "queue" | "history" | "rules" | "library" | "settings">(initial.setup.completedAt ? "queue" : "setup");
   const [filter, setFilter] = useState<Filter>("ready");
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -75,7 +76,9 @@ export default function Bookkeeping({ initial }: { initial: BooksView }) {
       const d = draftOf(r), s = r.suggestion;
       if (d.kind === "invoice" && s?.kind === "invoice") return { id: r.id, kind: "invoice", invoiceId: s.invoiceId, customerId: s.customerId };
       if (d.kind === "bill" && s?.kind === "bill") return { id: r.id, kind: "bill", billId: s.billId, vendorRefId: s.vendorId };
-      return { id: r.id, kind: d.kind, accountId: d.accountId, classId: d.classId || null, vendorId: d.vendorId || null, remember: d.remember };
+      const firm = d.remember.startsWith("firm:") ? d.remember.slice(5) : null;
+      return { id: r.id, kind: d.kind, accountId: d.accountId, classId: d.classId || null, vendorId: d.vendorId || null,
+        ...(d.remember === "client" ? { remember: "client" } : firm ? { remember: "firm", categoryId: firm } : {}) };
     });
     if (await act({ action: "approve", decisions }, "approve")) setSelected(new Set());
   };
@@ -84,8 +87,8 @@ export default function Bookkeeping({ initial }: { initial: BooksView }) {
       && (kind === "transfer" ? ["Bank", "Credit Card", "Other Current Asset", "Other Current Liability", "Long Term Liability", "Equity"].includes(a.type) : true));
     return TYPE_ORDER.map(t => ({ t, list: list.filter(a => a.type === t).sort((a, b) => a.fullName.localeCompare(b.fullName)) })).filter(g => g.list.length);
   };
+  const catsFor = (accountId: string) => view.mapping.filter(m => m.accountId === accountId).map(m => view.categories.find(c => c.id === m.categoryId)).filter((c): c is NonNullable<typeof c> => !!c && c.active);
   const scanning = view.settings.scanning || busy === "scan";
-  const needsSetup = !view.settings.scannedAt || !view.settings.clearingAccountId;
 
   return <main className="co-body fpa bk" aria-busy={!!busy}>
     <div className="co-eyebrow">Accounting / {view.company.name} / Bookkeeping</div>
@@ -101,9 +104,9 @@ export default function Bookkeeping({ initial }: { initial: BooksView }) {
     {view.settings.scanError && !busy ? <div className="co-notice is-error">Last check failed: {view.settings.scanError}</div> : null}
     {error ? <div className="co-notice is-error" role="alert">{error}</div> : null}
     {message ? <div className="co-notice" role="status">{message}</div> : null}
-    {needsSetup && view.canEdit ? <Setup view={view} busy={busy} act={act} /> : null}
+    {!view.setup.completedAt && tab !== "setup" ? <div className="co-notice">Setup for this client isn&apos;t finished. <button type="button" className="rp-linkbtn" onClick={() => setTab("setup")}>Open setup</button></div> : null}
 
-    <div className="pt-tabs bk-tabs" role="tablist">{([["queue", `Review (${view.counts.open + view.counts.failed})`], ["history", "Posted & undo"], ["rules", `Rules (${view.rules.length})`], ["settings", "Settings"]] as const).map(([k, l]) =>
+    <div className="pt-tabs bk-tabs" role="tablist">{([["setup", view.setup.completedAt ? "Setup ✓" : "Setup"], ["queue", `Review (${view.counts.open + view.counts.failed})`], ["history", "Posted & undo"], ["rules", `Client rules (${view.rules.length})`], ["library", "Firm library"], ["settings", "Settings"]] as const).map(([k, l]) =>
       <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "is-on" : ""} onClick={() => setTab(k)}>{l}</button>)}</div>
 
     {tab === "queue" ? <section>
@@ -145,7 +148,9 @@ export default function Bookkeeping({ initial }: { initial: BooksView }) {
                 {d.kind === "categorize" && cat?.classes.length ? <select value={d.classId} disabled={!view.canEdit} aria-label="Class" onChange={(e) => setDraft(r, { classId: e.target.value })}>
                   <option value="">No class</option>{cat.classes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select> : null}
                 {d.kind === "categorize" && it.txnType === "Purchase" && !it.payeeId && d.vendorId ? <div className="fpa-muted">Vendor: {cat?.vendors.find(v => v.id === d.vendorId)?.name} <button type="button" className="rp-linkbtn" onClick={() => setDraft(r, { vendorId: "" })}>remove</button></div> : null}
-                {d.kind === "categorize" && view.canEdit ? <label className="bk-remember"><input type="checkbox" checked={d.remember} onChange={(e) => setDraft(r, { remember: e.target.checked })} /> Always book lines like this here</label> : null}
+                {d.kind === "categorize" && view.canEdit && d.accountId ? <select className="bk-remember" value={d.remember} aria-label="Remember" onChange={(e) => setDraft(r, { remember: e.target.value })}>
+                  <option value="">Don&apos;t remember</option><option value="client">Always for this client</option>
+                  {catsFor(d.accountId).map(c => <option key={c.id} value={`firm:${c.id}`}>For all clients, as {c.name}</option>)}</select> : null}
               </div>}
             </td>
             <td className="bk-why">{s ? <><span className={`bk-src bk-src-${s.source}`}>{sourceLabel(s)}{s.source !== "rule" ? ` ${Math.round(s.confidence * 100)}%` : ""}</span><div className="fpa-muted">{s.reason}</div>
@@ -156,6 +161,8 @@ export default function Bookkeeping({ initial }: { initial: BooksView }) {
       <p className="fpa-muted">Up to 50 lines post per click. A transfer between two of the business's own accounts is booked on both sides to the transfers-in-transit account, which should net to zero.</p>
     </section> : null}
 
+    {tab === "setup" ? <SetupTab view={view} busy={busy} act={act} /> : null}
+    {tab === "library" ? <LibraryTab view={view} busy={busy} act={act} /> : null}
     {tab === "history" ? <History view={view} busy={busy} act={act} /> : null}
     {tab === "rules" ? <Rules view={view} accounts={accounts} busy={busy} act={act} optionsFor={optionsFor} /> : null}
     {tab === "settings" ? <Settings view={view} busy={busy} act={act} /> : null}
@@ -163,19 +170,6 @@ export default function Bookkeeping({ initial }: { initial: BooksView }) {
 }
 
 type Act = (b: Record<string, unknown>, l: string) => Promise<boolean>;
-function Setup({ view, busy, act }: { view: BooksView; busy: string | null; act: Act }) {
-  return <section className="pt-card bk-setup">
-    <h2>Set up this client</h2>
-    <ol>
-      <li><strong>In QuickBooks, add a catch-all bank rule</strong> for each bank and card account: money out → <em>Uncategorized Expense</em>, money in → <em>Uncategorized Income</em>, with <em>Automatically confirm transactions</em> turned on. Put it last in the rule list so the client&apos;s own rules still apply first. The feed then posts every line, and this screen picks up what is left uncategorized.</li>
-      <li><strong>Transfers account.</strong> {view.settings.clearingAccountId ? <>Set: {view.catalog?.accounts.find(a => a.id === view.settings.clearingAccountId)?.name ?? "selected"}.</> :
-        <>Card payments and transfers between the business&apos;s own accounts are booked on both sides to a <em>Transfers in transit</em> account. <button type="button" className="co-btn co-btn-sm co-btn-quiet" disabled={!!busy || !view.qboConnected} onClick={() => act({ action: "createClearing" }, "clearing")}>{busy === "clearing" ? "Creating…" : "Create it in QuickBooks"}</button> or choose an existing account under Settings.</>}</li>
-      <li><strong>Check QuickBooks</strong> with the button above. The first check also learns from the last 12 months of this client&apos;s categorized bank and card lines.</li>
-    </ol>
-    {!view.aiAvailable ? <p className="fpa-muted">AI suggestions are off: add an <code>ANTHROPIC_API_KEY</code> secret in Replit to turn them on. History, rules, transfers and matches work without it.</p> : null}
-  </section>;
-}
-
 function History({ view, busy, act }: { view: BooksView; busy: string | null; act: Act }) {
   if (!view.actions.length) return <p className="fpa-muted bk-empty">Nothing posted yet.</p>;
   return <div className="fpa-scroll"><table className="rp-table bk-table">
@@ -198,7 +192,7 @@ function Rules({ view, accounts, busy, act, optionsFor }: { view: BooksView; acc
       <tbody>{view.rules.map(r => <tr key={r.id}><td><code>{r.contains}</code></td><td>{r.direction === "in" ? "Money in" : r.direction === "out" ? "Money out" : "Either"}</td>
         <td>{accounts.get(r.accountId)?.fullName ?? "(account removed)"}{r.classId ? ` · ${view.catalog?.classes.find(c => c.id === r.classId)?.name ?? ""}` : ""}</td>
         <td>{view.canEdit ? <button type="button" className="rp-linkbtn" disabled={!!busy} onClick={() => act({ action: "deleteRule", id: r.id }, "rule")}>Delete</button> : null}</td></tr>)}</tbody></table>
-      : <p className="fpa-muted">No rules yet. Tick “Always book lines like this here” when approving, or add one below.</p>}
+      : <p className="fpa-muted">No client rules yet. Choose “Always for this client” when approving, or add one below. Rules for every client live in the Firm library.</p>}
     {view.canEdit && view.catalog ? <div className="rp-form bk-ruleform">
       <label className="rp-field">Description contains<input value={f.contains} maxLength={80} onChange={(e) => setF({ ...f, contains: e.target.value })} placeholder="e.g. uber" /></label>
       <label className="rp-field">Direction<select value={f.direction} onChange={(e) => setF({ ...f, direction: e.target.value })}><option value="out">Money out</option><option value="in">Money in</option><option value="">Either</option></select></label>

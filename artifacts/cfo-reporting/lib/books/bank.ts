@@ -14,7 +14,7 @@ export type BankItem = {
   uncategorizedAccountId: string; singleLine: boolean;
 };
 export type Suggestion =
-  | { kind: "categorize"; accountId: string; classId?: string | null; vendorId?: string | null; confidence: number; source: "rule" | "history" | "ai"; reason: string }
+  | { kind: "categorize"; accountId: string; classId?: string | null; vendorId?: string | null; confidence: number; source: "rule" | "firm" | "history" | "ai"; reason: string }
   | { kind: "transfer"; accountId: string; pairKey?: string; confidence: number; source: "transfer"; reason: string }
   | { kind: "invoice"; invoiceId: string; customerId: string; docNumber: string | null; confidence: number; source: "match"; reason: string }
   | { kind: "bill"; billId: string; vendorId: string; docNumber: string | null; confidence: number; source: "match"; reason: string };
@@ -35,6 +35,10 @@ export const defaultUncategorized = (accounts: Account[]) => accounts.filter(a =
 
 /** Bank/card items: lines of Purchases and Deposits that sit in one of the uncategorized accounts. */
 export function itemsFrom(txnType: "Purchase" | "Deposit", txns: Obj[], accounts: Account[], uncategorized: Set<string>): BankItem[] {
+  return itemsFromWhere(txnType, txns, accounts, id => uncategorized.has(id));
+}
+/** Bank/card lines whose account passes the test (the account is kept in uncategorizedAccountId). */
+export function itemsFromWhere(txnType: "Purchase" | "Deposit", txns: Obj[], accounts: Account[], pick: (accountId: string) => boolean): BankItem[] {
   const byId = new Map(accounts.map(a => [a.id, a]));
   const out: BankItem[] = [];
   for (const t of txns) {
@@ -47,7 +51,7 @@ export function itemsFrom(txnType: "Purchase" | "Deposit", txns: Obj[], accounts
     for (const l of lines) {
       const detail = (l.AccountBasedExpenseLineDetail ?? l.DepositLineDetail) as Obj | undefined;
       const acc = ref(detail?.AccountRef);
-      if (!acc || !uncategorized.has(acc.value)) continue;
+      if (!acc || !pick(acc.value)) continue;
       const amount = r2(Math.abs(num(l.Amount)));
       if (!Number.isFinite(amount) || amount === 0) continue;
       const credit = t.Credit === true;

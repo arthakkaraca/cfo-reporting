@@ -6,11 +6,13 @@ import { z } from "zod";
 import { AccessError, requireCompany, requireConnectionManager, type Tenant } from "../access";
 import { AccountingError } from "../accounting/errors";
 import { connectionIdentity } from "../financial/service";
-import { aiAvailable, aiSuggest } from "./ai";
-import { defaultUncategorized, isBankish, itemsFrom, learnHistory, normalizeDesc, openDocs, StaleItemError, suggestAll, toAccount, type Account, type BankItem } from "./bank";
+import { aiAvailable, aiSuggest, callModel } from "./ai";
+import { AI_MAP_SYSTEM, aiMapMessage, parseAiMap } from "./ai-prompt";
+import { accuracyTest, suggestMapping, suggestWithFirm, type Accuracy, type Category, type FirmRule, type MapEntry } from "./categories";
+import { defaultUncategorized, isBankish, itemsFrom, learnHistory, normalizeDesc, openDocs, StaleItemError, toAccount, type Account, type BankItem } from "./bank";
 import { qboClient, QboWriteError, type QboClient } from "./qbo-client";
 import { compensate, execute, undoSteps, type Decision } from "./execute";
-import { addCatalogAccount, addRule, claimItem, claimScan, createAction, deleteRule, finishAction, finishScan, getAction, getItems, getSettings, listActions, listItems, listRules,
+import { addCatalogAccount, addFirmRule, deleteFirmRule, ensureFirmLibrary, getMapping, listCategories, listFirmRules, saveCategory, saveMapping, saveSetupState, addRule, claimItem, claimScan, createAction, deleteRule, finishAction, finishScan, getAction, getItems, getSettings, listActions, listItems, listRules,
   markUndone, saveActionState, saveSettings, setItemStatus, upsertItems, type ActionRow, type Catalog, type ItemRow } from "./store";
 
 type Obj = Record<string, unknown>;
@@ -24,19 +26,23 @@ export type BooksView = {
   catalog: Catalog | null;
   items: ItemRow[]; counts: { open: number; failed: number; dismissed: number };
   actions: ActionRow[]; rules: Awaited<ReturnType<typeof listRules>>;
+  categories: Category[]; firmRules: FirmRule[]; mapping: MapEntry[];
+  setup: { completedAt: string | null; accuracy: Accuracy | null };
 };
 
 export async function getBooksView(tenant: Tenant, companyId: string): Promise<BooksView> {
   const company = await requireCompany(tenant, companyId);
-  const [identity, s, items, dismissed, actions, rules] = await Promise.all([connectionIdentity(tenant, companyId), getSettings(tenant.organizationId, companyId),
+  await ensureFirmLibrary(tenant.organizationId, tenant.userId);
+  const [identity, s, items, dismissed, actions, rules, categories, firmRules, mapping] = await Promise.all([connectionIdentity(tenant, companyId), getSettings(tenant.organizationId, companyId),
     listItems(tenant.organizationId, companyId, ["open", "failed"]), listItems(tenant.organizationId, companyId, ["dismissed"], 500),
-    listActions(tenant.organizationId, companyId), listRules(tenant.organizationId, companyId)]);
+    listActions(tenant.organizationId, companyId), listRules(tenant.organizationId, companyId), listCategories(tenant.organizationId), listFirmRules(tenant.organizationId),
+    getMapping(tenant.organizationId, companyId)]);
   const unc = s.uncategorizedIds ?? (s.catalog ? defaultUncategorized(s.catalog.accounts) : []);
   const scanning = !!s.scanStartedAt && Date.now() - Date.parse(s.scanStartedAt) < 10 * 60_000;
   return { company: { id: company.id, name: company.name }, canEdit: tenant.role !== "MEMBER", qboConnected: !!identity, aiAvailable: aiAvailable(),
     settings: { uncategorizedIds: unc, clearingAccountId: s.clearingAccountId, lookbackDays: s.lookbackDays, aiEnabled: s.aiEnabled, scannedAt: s.scannedAt, scanning, scanError: s.scanError, historyAt: s.historyAt },
     catalog: s.catalog, items: [...items, ...dismissed], counts: { open: items.filter(i => i.status === "open").length, failed: items.filter(i => i.status === "failed").length, dismissed: dismissed.length },
-    actions, rules };
+    actions, rules, categories, firmRules, mapping: [...mapping.values()], setup: { completedAt: s.setupCompletedAt, accuracy: s.accuracy } };
 }
 
 async function clientFor(tenant: Tenant, companyId: string): Promise<QboClient> {
@@ -73,7 +79,8 @@ async function scan(tenant: Tenant, companyId: string): Promise<string> {
     const [invRows, billRows] = await Promise.all([q.query("select * from Invoice where Balance > '0'").catch(() => []), q.query("select * from Bill where Balance > '0'").catch(() => [])]);
     const rules = await listRules(org, companyId);
     const clearingId = s.clearingAccountId && accounts.some(a => a.id === s.clearingAccountId && a.active) ? s.clearingAccountId : null;
-    const found = suggestAll(items, { accounts, rules, history, clearingId, feedAccounts, invoices: openDocs(invRows, "CustomerRef"), bills: openDocs(billRows, "VendorRef") });
+    const [categories, firmRules, mapping] = await Promise.all([listCategories(org), listFirmRules(org), getMapping(org, companyId)]);
+    const found = suggestWithFirm(items, { accounts, rules, history, clearingId, feedAccounts, invoices: openDocs(invRows, "CustomerRef"), bills: openDocs(billRows, "VendorRef"), firmRules, categories, mapping });
     // AI only for lines nothing else explains and that don't already have an AI suggestion (so each line is paid for once).
     let aiNote = "";
     if (s.aiEnabled && aiAvailable()) {
@@ -102,7 +109,7 @@ const decision = z.object({
   id: z.string().uuid(), kind: z.enum(["categorize", "transfer", "invoice", "bill"]),
   accountId: z.string().max(40).optional(), classId: z.string().max(40).nullable().optional(), vendorId: z.string().max(40).nullable().optional(),
   invoiceId: z.string().max(40).optional(), customerId: z.string().max(40).optional(), billId: z.string().max(40).optional(), vendorRefId: z.string().max(40).optional(),
-  remember: z.boolean().optional(),
+  remember: z.enum(["client", "firm"]).optional(), categoryId: z.string().uuid().optional(),
 }).strict();
 
 
@@ -132,9 +139,10 @@ async function approve(tenant: Tenant, companyId: string, decisions: Decision[])
       await execute(q, actionId, d, it, unc, state, async () => saveActionState(org, actionId, state));
       await finishAction(org, actionId, "done", null);
       await setItemStatus(org, companyId, [row.id], "posted", null, ["posted"]);
-      if (d.remember && (d.kind === "categorize") && d.accountId) {
-        const key = normalizeDesc(it.description) || it.payeeName || "";
-        if (key) await addRule(org, companyId, { contains: key.toLowerCase(), direction: it.direction, bankAccountId: null, accountId: d.accountId, classId: d.classId ?? null }, tenant.userId);
+      if (d.remember && d.kind === "categorize" && d.accountId) {
+        const key = (normalizeDesc(it.description) || it.payeeName || "").toLowerCase();
+        if (key && d.remember === "client") await addRule(org, companyId, { contains: key, direction: it.direction, bankAccountId: null, accountId: d.accountId, classId: d.classId ?? null }, tenant.userId);
+        if (key && d.remember === "firm" && d.categoryId) await addFirmRule(org, { contains: key, direction: it.direction, categoryId: d.categoryId }, tenant.userId);
       }
       ok++;
     } catch (e) {
@@ -197,6 +205,14 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("saveSettings"), uncategorizedIds: z.array(z.string().max(40)).min(1).max(20).optional(), clearingAccountId: z.string().max(40).nullable().optional(),
     lookbackDays: z.union([z.literal(30), z.literal(60), z.literal(90), z.literal(180), z.literal(365)]).optional(), aiEnabled: z.boolean().optional() }).strict(),
   z.object({ action: z.literal("createClearing") }).strict(),
+  z.object({ action: z.literal("suggestMapping") }).strict(),
+  z.object({ action: z.literal("saveMapping"), entries: z.array(z.object({ categoryId: z.string().uuid(), accountId: z.string().max(40).nullable(), confirmed: z.boolean() }).strict()).min(1).max(300) }).strict(),
+  z.object({ action: z.literal("runTest") }).strict(),
+  z.object({ action: z.literal("completeSetup"), done: z.boolean() }).strict(),
+  z.object({ action: z.literal("saveCategory"), id: z.string().uuid().optional(), name: z.string().trim().min(2).max(80), kind: z.enum(["income", "cogs", "expense", "other", "balance"]),
+    direction: z.enum(["in", "out", "both"]), line: z.string().trim().min(2).max(80), synonyms: z.array(z.string().trim().min(2).max(60)).max(30), active: z.boolean() }).strict(),
+  z.object({ action: z.literal("addFirmRule"), contains: z.string().trim().min(2).max(80), direction: z.enum(["in", "out"]).nullable(), categoryId: z.string().uuid() }).strict(),
+  z.object({ action: z.literal("deleteFirmRule"), id: z.string().uuid() }).strict(),
 ]);
 export async function booksAction(tenant: Tenant, companyId: string, raw: unknown): Promise<BooksView & { message?: string }> {
   await requireCompany(tenant, companyId);
@@ -207,10 +223,23 @@ export async function booksAction(tenant: Tenant, companyId: string, raw: unknow
   if (a.action === "scan") message = await scan(tenant, companyId);
   else if (a.action === "approve") message = await approve(tenant, companyId, a.decisions);
   else if (a.action === "undo") message = await undo(tenant, companyId, a.actionId);
+  else if (a.action === "suggestMapping") message = await proposeMapping(tenant, companyId);
+  else if (a.action === "runTest") message = await runAccuracyTest(tenant, companyId);
   else {
     requireConnectionManager(tenant);
     if (a.action === "dismiss") message = `Dismissed ${await setItemStatus(org, companyId, a.ids, "dismissed", "Dismissed")}. They stay in uncategorized in QuickBooks.`;
     else if (a.action === "restore") message = `Moved ${await setItemStatus(org, companyId, a.ids, "open", null, ["dismissed"])} back to the queue.`;
+    else if (a.action === "saveMapping") {
+      const s = await getSettings(org, companyId);
+      const known = new Set(s.catalog?.accounts.map(x => x.id) ?? []);
+      if (a.entries.some(e => e.accountId && !known.has(e.accountId))) throw new AccountingError(400, "invalid_account", "Choose accounts from the list.");
+      await saveMapping(org, companyId, a.entries.map(e => ({ ...e, source: "user" as const, confidence: 1, reason: "Set by you" })), false);
+      message = `Mapping saved (${a.entries.length} categor${a.entries.length === 1 ? "y" : "ies"}).`;
+    }
+    else if (a.action === "completeSetup") { await saveSetupState(org, companyId, { completed: a.done }); message = a.done ? "Setup marked complete. The review queue is ready." : "Setup reopened."; }
+    else if (a.action === "saveCategory") { await saveCategory(org, a); message = a.id ? "Category updated for the whole firm." : "Category added for the whole firm. Map it for each client under Setup."; }
+    else if (a.action === "addFirmRule") message = (await addFirmRule(org, a, tenant.userId)) ? "Firm rule added. It applies to every client from their next check." : "That rule already exists.";
+    else if (a.action === "deleteFirmRule") { await deleteFirmRule(org, a.id); message = "Firm rule deleted."; }
     else if (a.action === "deleteRule") { await deleteRule(org, companyId, a.id); message = "Rule deleted. It applies from the next check of QuickBooks."; }
     else if (a.action === "addRule") {
       const s = await getSettings(org, companyId);
@@ -234,4 +263,41 @@ export async function booksAction(tenant: Tenant, companyId: string, raw: unknow
     }
   }
   return { ...(await getBooksView(tenant, companyId)), message };
+}
+
+// ---- setup: mapping and accuracy ----
+async function proposeMapping(tenant: Tenant, companyId: string): Promise<string> {
+  requireConnectionManager(tenant);
+  const org = tenant.organizationId;
+  const s = await getSettings(org, companyId);
+  if (!s.catalog) throw new AccountingError(409, "not_scanned", "Read QuickBooks first (step 1), so the app knows this client's accounts and history.");
+  const [categories, firmRules, current] = await Promise.all([listCategories(org), listFirmRules(org), getMapping(org, companyId)]);
+  const unc = new Set(s.uncategorizedIds ?? defaultUncategorized(s.catalog.accounts));
+  const proposed = suggestMapping(categories, s.catalog.accounts, s.history, firmRules, unc);
+  let aiNote = "";
+  const missing = categories.filter(c => c.active && !proposed.has(c.id) && !current.get(c.id)?.confirmed);
+  if (missing.length && s.aiEnabled && aiAvailable()) {
+    const accounts = s.catalog.accounts.filter(x => x.active && !unc.has(x.id) && !isBankish(x) && x.type !== "Accounts Receivable" && x.type !== "Accounts Payable");
+    const r = await callModel(AI_MAP_SYSTEM, aiMapMessage(missing, accounts), 3000);
+    if (r.error) aiNote = ` ${r.error}`;
+    for (const [cid, v] of parseAiMap(r.text, new Set(missing.map(c => c.id)), accounts)) proposed.set(cid, { categoryId: cid, accountId: v.accountId, source: "ai", confirmed: false, confidence: 0.6, reason: v.reason });
+  }
+  await saveMapping(org, companyId, [...proposed.values()], true);
+  const confirmedN = [...current.values()].filter(m => m.confirmed).length;
+  return `Proposed accounts for ${proposed.size} of ${categories.filter(c => c.active).length} categories${confirmedN ? ` (your ${confirmedN} confirmed ones were kept)` : ""}. Review them and confirm.${aiNote}`;
+}
+async function runAccuracyTest(tenant: Tenant, companyId: string): Promise<string> {
+  requireConnectionManager(tenant);
+  const org = tenant.organizationId;
+  const s = await getSettings(org, companyId);
+  if (!s.catalog) throw new AccountingError(409, "not_scanned", "Read QuickBooks first (step 1).");
+  const q = await clientFor(tenant, companyId);
+  const since = daysAgo(365), testFrom = daysAgo(90), today = day(new Date());
+  const [purchases, deposits] = await Promise.all([q.query(`select * from Purchase where TxnDate >= '${since}'`, 20000), q.query(`select * from Deposit where TxnDate >= '${since}'`, 20000)]);
+  const accounts = s.catalog.accounts, unc = new Set(s.uncategorizedIds ?? defaultUncategorized(accounts));
+  const [categories, firmRules, mapping, rules] = await Promise.all([listCategories(org), listFirmRules(org), getMapping(org, companyId), listRules(org, companyId)]);
+  const r = accuracyTest(purchases, deposits, accounts, unc, testFrom, today, { rules, firmRules, categories, mapping, learn: (p, d) => learnHistory(p, d, accounts, unc) });
+  await saveSetupState(org, companyId, { accuracy: r });
+  if (!r.lines) return "No categorized bank or card lines in the last 90 days to test against.";
+  return `Tested ${r.lines} lines from the last 90 days: ${r.suggested} got a suggestion, ${r.correct} matched how they were actually booked (${Math.round((r.correct / r.lines) * 100)}%).`;
 }

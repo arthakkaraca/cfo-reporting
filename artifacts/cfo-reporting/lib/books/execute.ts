@@ -10,7 +10,7 @@ export type BooksClient = {
   remove(entity: Entity, ref: { Id: string; SyncToken: string }, requestId: string): Promise<void>;
 };
 export type Decision = { id: string; kind: "categorize" | "transfer" | "invoice" | "bill"; accountId?: string; classId?: string | null; vendorId?: string | null;
-  invoiceId?: string; customerId?: string; billId?: string; vendorRefId?: string; remember?: boolean };
+  invoiceId?: string; customerId?: string; billId?: string; vendorRefId?: string; remember?: "client" | "firm"; categoryId?: string };
 const ref = (v: unknown) => (v && typeof v === "object" && typeof (v as { value?: unknown }).value === "string" ? (v as { value: string; name?: string }) : null);
 const entityOf = (it: BankItem) => (it.txnType === "Purchase" ? "purchase" : "deposit") as "purchase" | "deposit";
 const rid = (actionId: string, step: string) => `${actionId.replace(/-/g, "").slice(0, 24)}${step}`;
