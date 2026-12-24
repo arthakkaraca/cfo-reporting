@@ -88,15 +88,19 @@ async function scan(tenant: Tenant, companyId: string): Promise<string> {
     // Entries integrations already booked (to catch feed copies that would double them).
     let duplicates: Map<string, import("./bank").Suggestion> | undefined;
     let audit: { item: BankItem; suggestion: import("./bank").Suggestion }[] = [];
-    if (cfg.sources.some(k => k !== "feed" && k !== "manual")) {
+    // Every feed line is checked against entries already booked (by an integration, FlowFI or a person), never against Transfers.
+    {
       const dupFrom = daysAgo(s.lookbackDays + 10);
-      const [bps, jes] = await Promise.all([q.query(`select * from BillPayment where TxnDate >= '${dupFrom}'`).catch(() => []), q.query(`select * from JournalEntry where TxnDate >= '${dupFrom}'`).catch(() => [])]);
+      const [bps, jes, pays, ccps] = await Promise.all([q.query(`select * from BillPayment where TxnDate >= '${dupFrom}'`).catch(() => []), q.query(`select * from JournalEntry where TxnDate >= '${dupFrom}'`).catch(() => []),
+        q.query(`select * from Payment where TxnDate >= '${dupFrom}'`).catch(() => []), q.query(`select * from CreditCardPayment where TxnDate >= '${dupFrom}'`).catch(() => [])]);
       const recentP = purchases.filter(p => String(p.TxnDate ?? "") >= dupFrom), recentD = deposits.filter(d => String(d.TxnDate ?? "") >= dupFrom);
-      const entries = integrationEntries([{ type: "Purchase", rows: recentP }, { type: "Deposit", rows: recentD }, { type: "BillPayment", rows: bps }, { type: "JournalEntry", rows: jes }], accounts);
+      const entries = integrationEntries([{ type: "Purchase", rows: recentP }, { type: "Deposit", rows: recentD }, { type: "BillPayment", rows: bps }, { type: "JournalEntry", rows: jes }, { type: "Payment", rows: pays }, { type: "CreditCardPayment", rows: ccps }], accounts);
       duplicates = findDuplicates(items, entries);
       // Also audit what is already posted on accounts an integration books (e.g. a card Expensify books and the feed also brings in).
-      const auditAccounts = new Set(entries.map(e => e.accountId));
-      audit = postedDuplicates([{ type: "Purchase", rows: recentP.filter(p => String(p.TxnDate ?? "") >= from) }, { type: "Deposit", rows: recentD.filter(d => String(d.TxnDate ?? "") >= from) }], accounts, entries, auditAccounts, itemsFromWhere);
+      // The audit of already-posted lines only compares with integrations' entries: two entries by people can be genuinely the same amount.
+      const integ = entries.filter(e => e.source !== "manual" && e.source !== "flowfi");
+      const auditAccounts = new Set(integ.map(e => e.accountId));
+      audit = postedDuplicates([{ type: "Purchase", rows: recentP.filter(p => String(p.TxnDate ?? "") >= from) }, { type: "Deposit", rows: recentD.filter(d => String(d.TxnDate ?? "") >= from) }], accounts, integ, auditAccounts, itemsFromWhere);
     }
     const transfers = cfg.transferMode === "perSide" ? perSideTransfers(items, accounts, cfg).suggestions : undefined;
     const found = suggestWithFirm(items, { accounts, rules, history, clearingId, feedAccounts, invoices: openDocs(invRows, "CustomerRef"), bills: openDocs(billRows, "VendorRef"), firmRules, categories, mapping, transfers, duplicates });

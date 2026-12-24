@@ -5,11 +5,12 @@ import type { Account, Suggestion } from "@/lib/books/bank";
 import "./fpa.css";
 import "./bookkeeping.css";
 import { LibraryTab, SchedulesTab, SetupTab } from "./bookkeeping-setup";
+import { SOURCE_LABEL } from "@/lib/books/sources";
 
 type Row = BooksView["items"][number];
 type Draft = { kind: "categorize" | "transfer" | "invoice" | "bill" | "duplicate"; accountId: string; classId: string; vendorId: string; remember: string }; // remember: "" | "client" | "firm:<categoryId>"
 const TYPE_ORDER = ["Income", "Other Income", "Cost of Goods Sold", "Expense", "Other Expense", "Bank", "Credit Card", "Other Current Asset", "Fixed Asset", "Other Asset", "Other Current Liability", "Long Term Liability", "Equity"];
-const FILTERS = [["ready", "Ready to approve"], ["needs", "Needs you"], ["duplicate", "Duplicates"], ["transfer", "Transfers"], ["match", "Invoice & bill matches"], ["failed", "Failed"], ["all", "All open"], ["dismissed", "Dismissed"]] as const;
+const FILTERS = [["ready", "Ready to approve"], ["needs", "Needs you"], ["duplicate", "Already booked"], ["transfer", "Transfers"], ["match", "Invoice & bill matches"], ["failed", "Failed"], ["all", "All open"], ["dismissed", "Dismissed"]] as const;
 type Filter = (typeof FILTERS)[number][0];
 const money = (n: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2 }).format(n);
 const draftFrom = (s: Suggestion | null): Draft => ({ kind: s?.kind ?? "categorize", accountId: s && (s.kind === "categorize" || s.kind === "transfer") ? s.accountId : "",
@@ -135,9 +136,9 @@ export default function Bookkeeping({ initial }: { initial: BooksView }) {
               {r.status === "failed" && r.statusNote ? <div className="bk-err">{r.statusNote}</div> : null}</td>
             <td className={`num bk-nowrap ${it.direction === "in" ? "bk-in" : ""}`}>{it.direction === "in" ? "+" : "−"}{money(it.amount)}</td>
             <td className="bk-book">
-              {d.kind === "duplicate" && s?.kind === "duplicate" ? <div><span className="bk-badge bk-badge-dup">Duplicate</span> Remove this feed copy
-                <div className="fpa-muted">Keeps {s.ofSource === "rippling" ? "Rippling" : s.ofSource === "expensify" ? "Expensify" : s.ofSource}&apos;s {s.ofType} {s.ofId}. Undo recreates it.</div>
-                {view.canEdit ? <button type="button" className="rp-linkbtn" onClick={() => setDraft(r, { kind: "categorize", accountId: "" })}>Not a duplicate: book it instead</button> : null}</div>
+              {d.kind === "duplicate" && s?.kind === "duplicate" ? <div><span className="bk-badge bk-badge-dup">Match</span> Already booked: remove this feed copy
+                <div className="fpa-muted">Keeps {s.ofType} {s.ofId}{s.ofSource === "manual" ? " (entered by hand)" : ` from ${SOURCE_LABEL[s.ofSource as keyof typeof SOURCE_LABEL] ?? s.ofSource}`}. Undo recreates the feed copy.</div>
+                {view.canEdit ? <button type="button" className="rp-linkbtn" onClick={() => setDraft(r, { kind: "categorize", accountId: "" })}>Not the same: book it instead</button> : null}</div>
               : d.kind === "invoice" || d.kind === "bill" ? <div>
                 <span className="bk-badge">{d.kind === "invoice" ? "Customer payment" : "Bill payment"}</span>{" "}
                 {s?.kind === "invoice" ? <>Invoice {s.docNumber ? `#${s.docNumber}` : ""} · {cat?.customers.find(c => c.id === s.customerId)?.name}</> : s?.kind === "bill" ? <>Bill {s.docNumber ? `#${s.docNumber}` : ""} · {cat?.vendors.find(v => v.id === s.vendorId)?.name}</> : null}

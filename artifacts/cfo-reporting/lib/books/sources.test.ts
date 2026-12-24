@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { itemsFrom, itemsFromWhere, toAccount, type Suggestion } from "./bank";
-import { finalSource, applyClassDefaults, deferralReceipts, detectDeferrals, recognitionEntry, recognitionPlan, postedDuplicates, defaultConfig, detectIntercoAccounts, detectSource, findDuplicates, guessClass, integrationEntries, perSideTransfers, placeholderClass, profileSources, type ClientConfig } from "./sources";
+import { bankSides, finalSource, applyClassDefaults, deferralReceipts, detectDeferrals, recognitionEntry, recognitionPlan, postedDuplicates, defaultConfig, detectIntercoAccounts, detectSource, findDuplicates, guessClass, integrationEntries, perSideTransfers, placeholderClass, profileSources, type ClientConfig } from "./sources";
 const A = (Id: string, Name: string, AccountType: string, CurrentBalance?: number) => toAccount({ Id, Name, AccountType, Active: true, CurrentBalance });
 const accounts = [A("211", "Chase - XPV Mgmt (7981)", "Bank"), A("212", "Chase - HartBeat Mgmt (7229)", "Bank"), A("267", "Chase CC 9009", "Credit Card"),
   A("90", "Uncategorized Expense", "Expense"), A("91", "Uncategorized Income", "Income"), A("154", "Salaries & Wages", "Expense"), A("122", "Software & Apps", "Expense"),
@@ -64,7 +64,7 @@ const entries = integrationEntries([{ type: "JournalEntry", rows: [{ ...rippling
 assert.equal(entries.length, 2);
 const dups = findDuplicates(items, entries);
 const dp = dups.get(it("p2").key) as Extract<Suggestion, { kind: "duplicate" }>;
-assert.equal(dp.kind, "duplicate"); assert.equal(dp.ofId, "13704"); assert.match(dp.reason, /Rippling already booked 400.00/);
+assert.equal(dp.kind, "duplicate"); assert.equal(dp.ofId, "13704"); assert.match(dp.reason, /400.00 on 2027-01-05 \(from Rippling\)/);
 assert.equal(dups.has(it("p3").key), false);
 // ---- class defaults fill only what has no class
 const m = new Map<string, Suggestion>([[it("p3").key, { kind: "categorize", accountId: "122", confidence: 0.8, source: "history", reason: "" }],
@@ -80,7 +80,7 @@ const ents = integrationEntries([{ type: "Purchase", rows: [expensifyCard, feedC
 assert.equal(ents.length, 1);
 const pd = postedDuplicates([{ type: "Purchase", rows: [expensifyCard, feedCopy, feedTmobile] }], accounts, ents, new Set(["267"]), itemsFromWhere);
 assert.equal(pd.length, 1); assert.equal(pd[0]!.item.txnId, "13600"); assert.equal(pd[0]!.item.uncategorizedAccountId, "122");
-assert.match(pd[0]!.item.key, /^dup:/); assert.match((pd[0]!.suggestion as { reason: string }).reason, /Expensify already booked 229.80.*Already posted to Software & Apps/);
+assert.match(pd[0]!.item.key, /^dup:/); assert.match((pd[0]!.suggestion as { reason: string }).reason, /229.80 on 2026-12-04 \(from Expensify\).*Already posted to Software & Apps/);
 // ---- fee share paid by HartBeat to X&: expense in HartBeat's class, revenue (4012.1) in X&'s, no balance check
 const pl = [...accounts, A("292", "Mgmt Fee Share - HB Mgmt/XPV (Interco)", "Expense", 0), A("1150040050", "Mgmt Fee Income - HB Mgmt (Interco)", "Income", 0)];
 const shareItems = [...itemsFrom("Purchase", [P("s1", "2027-01-10", 50077.5, "212", "TRANSFER TO 7XXXX7981 MGMT FEE SHARE")], pl, unc), ...itemsFrom("Deposit", [D("s2", "2027-01-10", 50077.5, "211", "TRANSFER FROM 7XXXX7229")], pl, unc)];
@@ -122,4 +122,19 @@ assert.equal(dd.find(x => x.deferredAccountId === "1150040042")?.incomeAccountId
 // ---- Expensify entries are final
 assert.equal(finalSource({ PrivateNote: "Imported from Expensify. Report: https://www.expensify.com/report?reportID=1", Line: [] }, "Purchase"), "Expensify");
 assert.equal(finalSource({ PrivateNote: "", Line: [{ Description: "AMAZON MKTPL" }] }, "Purchase"), null);
+// ---- matching: any booked entry except Transfers; FlowFI class re-classes move nothing
+const bankSet = new Set(["211", "212", "267"]);
+const reclass = { Id: "13695", TxnDate: "2026-11-30", DocNumber: "FlowFI-2026996", Line: [
+  { Amount: 366903.58, JournalEntryLineDetail: { PostingType: "Debit", AccountRef: { value: "211" } } },
+  { Amount: 366903.58, JournalEntryLineDetail: { PostingType: "Credit", AccountRef: { value: "211" }, ClassRef: { value: "684780" } } }] };
+assert.deepEqual(bankSides(reclass, "JournalEntry", bankSet), []);
+const handBill = { Id: "bp9", TxnDate: "2027-01-05", TotalAmt: 2500, CheckPayment: { BankAccountRef: { value: "211" } }, MetaData: { CreateTime: "2027-01-05T10:00:00Z", LastUpdatedTime: "2027-01-05T10:00:00Z" } };
+const xfer = { Id: "t9", TxnDate: "2027-01-05", Amount: 900, FromAccountRef: { value: "212" }, ToAccountRef: { value: "211" } };
+const mEntries = integrationEntries([{ type: "BillPayment", rows: [handBill] }, { type: "Transfer", rows: [xfer] }, { type: "JournalEntry", rows: [reclass] }], accounts);
+assert.deepEqual(mEntries.map(e => [e.type, e.source, e.accountId]), [["BillPayment", "manual", "211"]]);
+const mItems = itemsFrom("Purchase", [P("m1", "2027-01-06", 2500, "211", "CHECK 1042"), P("m2", "2027-01-06", 900, "212", "TRANSFER OF FUNDS FROM 7XXXX7229 TO 7XXXX7981")], accounts, unc);
+const mm = findDuplicates(mItems, mEntries);
+const m1 = mm.get(mItems[0]!.key) as Extract<Suggestion, { kind: "duplicate" }>;
+assert.deepEqual([m1.ofType, m1.ofId, m1.confidence], ["BillPayment", "bp9", 0.75]); assert.match(m1.reason, /entered by hand/);
+assert.equal(mm.has(mItems[1]!.key), false);
 console.log("PASS books sources, classes, per-side transfers and duplicates");

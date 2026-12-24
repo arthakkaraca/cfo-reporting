@@ -52,9 +52,15 @@ export function bankSides(t: Obj, txnType: string, bank: Set<string>): { account
   else if (txnType === "BillPayment") { const p = (t.CheckPayment ?? t.CreditCardPayment) as Obj | undefined; push(ref(p?.BankAccountRef)?.value ?? ref(p?.CCAccountRef)?.value, total, "out"); }
   else if (txnType === "Transfer") { push(ref(t.FromAccountRef)?.value, num(t.Amount), "out"); push(ref(t.ToAccountRef)?.value, num(t.Amount), "in"); }
   else if (txnType === "CreditCardPayment") { push(ref(t.BankAccountRef)?.value, num(t.Amount), "out"); push(ref(t.CreditCardAccountRef)?.value, num(t.Amount), "in"); }
-  else if (txnType === "JournalEntry") for (const l of (Array.isArray(t.Line) ? t.Line : []) as Obj[]) {
-    const d = (l.JournalEntryLineDetail ?? {}) as Obj; const id = ref(d.AccountRef)?.value;
-    push(id, num(l.Amount), d.PostingType === "Debit" ? "in" : "out");
+  else if (txnType === "Payment") push(ref(t.DepositToAccountRef)?.value, total, "in");
+  else if (txnType === "JournalEntry") {
+    // Net per account: a re-class that debits and credits the same bank account moves no money.
+    const net = new Map<string, number>();
+    for (const l of (Array.isArray(t.Line) ? t.Line : []) as Obj[]) {
+      const d = (l.JournalEntryLineDetail ?? {}) as Obj; const id = ref(d.AccountRef)?.value;
+      if (id) net.set(id, r2((net.get(id) ?? 0) + (d.PostingType === "Debit" ? 1 : -1) * num(l.Amount)));
+    }
+    for (const [id, v] of net) push(id, v, v > 0 ? "in" : "out");
   }
   return out;
 }
@@ -175,12 +181,16 @@ export function perSideTransfers(items: BankItem[], accounts: Account[], cfg: Cl
 }
 
 export type IntegrationEntry = { type: string; id: string; source: SourceKey; accountId: string; amount: number; direction: "in" | "out"; date: string };
-/** Entries created by integrations, by the bank/card account they move. */
+/**
+ * Entries already booked to a bank/card account that a feed line could match: anything an integration, FlowFI or a person entered.
+ * Bank-feed postings are left out (they are the feed's own lines), and so are Transfers: own-account payments are booked per side.
+ */
 export function integrationEntries(txns: { type: string; rows: Obj[] }[], accounts: Account[]): IntegrationEntry[] {
   const bank = new Set(accounts.filter(isBankish).map(a => a.id)); const out: IntegrationEntry[] = [];
   for (const { type, rows } of txns) for (const t of rows) {
+    if (type === "Transfer") continue;
     const src = detectSource(t, type);
-    if (src === "feed" || src === "manual" || src === "flowfi") continue;
+    if (src === "feed") continue;
     for (const s of bankSides(t, type, bank)) out.push({ type, id: str(t.Id), source: src, accountId: s.accountId, amount: s.amount, direction: s.direction, date: str(t.TxnDate) });
   }
   return out;
@@ -189,13 +199,15 @@ export function integrationEntries(txns: { type: string; rows: Obj[] }[], accoun
 export function findDuplicates(items: BankItem[], entries: IntegrationEntry[]): Map<string, Suggestion> {
   const out = new Map<string, Suggestion>(), used = new Set<string>();
   const days = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
+  const self = new Set(items.map(i => `${i.txnType}:${i.txnId}`));
   for (const it of items) {
-    const c = entries.filter(e => !used.has(`${e.type}:${e.id}:${e.accountId}`) && e.accountId === it.bankAccountId && e.direction === it.direction && Math.abs(e.amount - it.amount) < 0.005 && days(e.date, it.date) <= 7)
+    const c = entries.filter(e => !self.has(`${e.type}:${e.id}`) && e.type !== "Transfer" && !used.has(`${e.type}:${e.id}:${e.accountId}`) && e.accountId === it.bankAccountId && e.direction === it.direction && Math.abs(e.amount - it.amount) < 0.005 && days(e.date, it.date) <= 7)
       .sort((a, b) => days(a.date, it.date) - days(b.date, it.date))[0];
     if (!c) continue;
     used.add(`${c.type}:${c.id}:${c.accountId}`);
-    out.set(it.key, { kind: "duplicate", ofType: c.type, ofId: c.id, ofSource: c.source, confidence: 0.85, source: "duplicate",
-      reason: `${SOURCE_LABEL[c.source]} already booked ${it.amount.toFixed(2)} on ${c.date} (${c.type} ${c.id}); this feed copy would double it` });
+    const byPerson = c.source === "manual";
+    out.set(it.key, { kind: "duplicate", ofType: c.type, ofId: c.id, ofSource: c.source, confidence: byPerson ? 0.75 : 0.85, source: "duplicate",
+      reason: `Matches ${c.type} ${c.id} for ${it.amount.toFixed(2)} on ${c.date} (${byPerson ? "entered by hand" : `from ${SOURCE_LABEL[c.source]}`}); this feed copy would double it` });
   }
   return out;
 }
